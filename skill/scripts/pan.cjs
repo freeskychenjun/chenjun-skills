@@ -4,8 +4,11 @@
 //   node pan.cjs search <关键词> [--ext=pdf] [--path] # 全盘搜索（/api/search 递归 + 本地精确过滤）
 //   node pan.cjs resolve <名称关键词>            # 只解析目标文件（打印路径/fs_id，不做任何改动）
 //   node pan.cjs download <名称关键词> [目标目录]       # 下载（含大小与文件头校验）
+//   node pan.cjs download-dir <网盘目录> [本地目录] [--recursive] [--skip-existing]
 //   node pan.cjs upload <本地文件> [网盘目录] [--force] # 上传（默认拒绝同名覆盖，上传后独立验证）
+//   node pan.cjs upload-dir <本地目录> [网盘目标目录] [--force]  # 批量上传并保持相对结构（逐个校验文件名未被改名）
 //   node pan.cjs share <名称关键词> [有效期] [提取码]    # 分享（创建后自动做匿名访客验证，含反向对照）
+//   node pan.cjs share-dir <网盘目录> [--period=7] [--recursive] [--yes]  # 批量分享（无 --yes 只打印计划）
 // 关键词查找一律走 /api/search（全盘递归）：根目录列表点不到子目录里的文件，而网盘文件几乎都在子目录。
 // /api/search 是分词模糊匹配（"四方井" 会召回 "四方村"/"走四方"），结果必须本地按文件名再收窄。
 // 搜索无副作用（只读）；但走的是百度搜索索引，可能漏掉未索引文件。
@@ -169,6 +172,150 @@ const downloadFile = async (ctx, page, kw, destDir, opts = {}) => {
   return { dest, ok: true, size: st.size };
 };
 
+// ---------------- 批量：公共 ----------------
+
+// 递归列远端目录（靠 /api/list?dir= 逐层走；不用 /api/listrecursion，实测它不是真递归）
+const walkRemote = async (page, dir, recursive) => {
+  const files = [], dirs = [], errors = [], seen = new Set();
+  const visit = async (d) => {
+    if (seen.has(d)) return;
+    seen.add(d);
+    const r = await apiList(page, d);
+    if (r.errno !== 0) { errors.push({ dir: d, errno: r.errno }); return; }
+    for (const f of r.list) {
+      if (f.isdir) { dirs.push(f.path); if (recursive) await visit(f.path); }
+      else files.push(f);
+    }
+  };
+  await visit(dir);
+  return { files, dirs, errors };
+};
+
+// 本地目录树（返回相对路径，用于保持结构）
+const walkLocal = (dir) => {
+  const out = [];
+  const rec = (abs, rel) => {
+    for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
+      const a = path.join(abs, e.name);
+      const r = rel ? rel + '/' + e.name : e.name;
+      if (e.isDirectory()) rec(a, r);
+      else if (e.isFile()) out.push({ abs: a, rel: r, size: fs.statSync(a).size });
+    }
+  };
+  rec(dir, '');
+  return out;
+};
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// 按「文件名完全相等」定位列表行。
+// ⚠️ 不能直接用 Playwright 的 hasText 正则做精确匹配：百度文件名元素的 innerText 是
+//    "名字\n 名字" 这种重复两行结构（早期 readListing 里就踩过），^\s*name\s*$ 永远匹配不上。
+//    所以在页内取「第一个非空行」比对，命中后打标记再用 locator 操作。
+const rowByName = async (page, name) => {
+  for (let i = 0; i < 6; i++) {
+    const hit = await page.evaluate((nm) => {
+      document.querySelectorAll('[data-dsh-target]').forEach((e) => e.removeAttribute('data-dsh-target'));
+      const el = [...document.querySelectorAll('[class*=file-name]')].find((e) => {
+        const first = (e.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
+        return first === nm;
+      });
+      if (!el) return false;
+      el.setAttribute('data-dsh-target', '1');
+      return true;
+    }, name);
+    if (hit) {
+      const loc = page.locator('[data-dsh-target]').first();
+      await loc.scrollIntoViewIfNeeded().catch(() => {});
+      await page.waitForTimeout(300);
+      return loc;
+    }
+    await page.mouse.wheel(0, 1200);      // 行可能在折叠区外
+    await page.waitForTimeout(900);
+  }
+  return null;
+};
+
+// 导航到远端目录（并确认页面真的进去了）
+const gotoRemoteDir = async (page, dir) => {
+  await page.goto('https://pan.baidu.com/disk/main#/index?category=all&path=' + encodeURIComponent(dir), { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(7000);
+  const info = await page.evaluate(() => ({ hash: location.hash, rows: document.querySelectorAll('[class*=file-name]').length }));
+  return info;
+};
+
+// 下载单个已知文件到指定本地路径，并校验大小
+const downloadRow = async (ctx, page, meta, dest) => {
+  const loc = await rowByName(page, meta.name);
+  if (!loc) return { ok: false, reason: 'row-not-found' };
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+
+  let resolveDl;
+  const p = new Promise((r) => { resolveDl = r; });
+  const onDl = (d) => resolveDl(d);
+  page.on('download', onDl); ctx.on('download', onDl);
+  try {
+    await loc.click({ button: 'right', timeout: 15000 });
+    await page.waitForTimeout(1800);
+    const menu = page.locator('.wp-s-ctx-menu__item-text, .wp-s-ctx-menu__item').filter({ hasText: /^下载$/ }).first();
+    if (!(await menu.count())) { await page.keyboard.press('Escape').catch(() => {}); return { ok: false, reason: 'no-menu' }; }
+    await menu.click({ timeout: 10000 });
+    const dl = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 90000))]);
+    if (!dl) return { ok: false, reason: 'timeout' };
+    await dl.saveAs(dest);
+    const st = fs.statSync(dest);
+    if (st.size !== meta.size) return { ok: false, reason: 'size-mismatch', got: st.size, want: meta.size };
+    return { ok: true, size: st.size };
+  } finally {
+    page.off('download', onDl); ctx.off('download', onDl);
+  }
+};
+
+// 批量下载某远端目录（保持子目录结构）
+const downloadDir = async (ctx, page, remoteDir, destDir, opts = {}) => {
+  fs.mkdirSync(destDir, { recursive: true });
+  log(`批量下载 · 远端=${remoteDir} · 本地=${destDir}${opts.recursive ? ' · 递归' : ''}${opts.skipExisting ? ' · 跳过已存在' : ''}`);
+  const { files, dirs, errors } = await walkRemote(page, remoteDir, !!opts.recursive);
+  log(`  远端扫描: 文件 ${files.length} · 子目录 ${dirs.length}${opts.recursive ? '' : '（未递归，只含本级）'}`);
+  if (errors.length) log(`  !! 有 ${errors.length} 个目录列举失败: ` + JSON.stringify(errors.slice(0, 3)));
+  if (!files.length) return { ok: true, total: 0, done: 0, skipped: 0, failed: 0 };
+
+  // 按父目录分组：每组只导航一次，避免"一个文件一次导航"
+  const byDir = new Map();
+  const base = remoteDir.replace(/\/+$/, '');
+  for (const f of files) {
+    const parent = f.path.slice(0, f.path.lastIndexOf('/')) || '/';
+    if (!byDir.has(parent)) byDir.set(parent, []);
+    byDir.get(parent).push(f);
+  }
+  log(`  按 ${byDir.size} 个目录分组，逐目录导航`);
+
+  let done = 0, skipped = 0, failed = 0, bytes = 0;
+  const fails = [];
+  let cur = '/';                       // run() 已把页面导航到根目录
+  for (const [dir, list] of byDir) {
+    if (dir !== cur) {
+      const info = await gotoRemoteDir(page, dir);
+      cur = dir;
+      log(`  进入 ${dir} · hash=${info.hash} · 行数=${info.rows}`);
+      if (info.rows === 0) { log(`  !! 该目录页面无行，整组跳过`); failed += list.length; list.forEach((f) => fails.push({ path: f.path, reason: 'nav-empty' })); continue; }
+    }
+    for (const f of list) {
+      const rel = f.path.slice(base.length).replace(/^\//, '') || f.name;
+      const dest = path.join(destDir, rel);
+      if (opts.skipExisting && fs.existsSync(dest) && fs.statSync(dest).size === f.size) {
+        skipped++; log(`  skip  ${rel}（本地已存在且大小一致）`); continue;
+      }
+      const r = await downloadRow(ctx, page, f, dest);
+      if (r.ok) { done++; bytes += r.size; log(`  ok    ${rel}  ${r.size}B`); }
+      else { failed++; fails.push({ path: f.path, reason: r.reason }); log(`  FAIL  ${rel}  (${r.reason}${r.got !== undefined ? ` got=${r.got} want=${r.want}` : ''})`); }
+    }
+  }
+  log(`批量下载结果: 成功 ${done} · 跳过 ${skipped} · 失败 ${failed} · 共 ${(bytes / 1048576).toFixed(2)} MB`);
+  if (fails.length) fails.slice(0, 10).forEach((x) => log('  失败: ' + JSON.stringify(x)));
+  return { ok: failed === 0, total: files.length, done, skipped, failed, fails };
+};
+
 // ---------------- 上传 ----------------
 const uploadFile = async (ctx, page, localPath, remoteDir, force) => {
   if (!fs.existsSync(localPath)) { log('!! 本地文件不存在: ' + localPath); return { ok: false, reason: 'no-local' }; }
@@ -217,6 +364,119 @@ const uploadFile = async (ctx, page, localPath, remoteDir, force) => {
   log('!! 超时未见该文件'); return { ok: false, reason: 'timeout' };
 };
 
+// 建单个远端目录（内部接口 /api/create?isdir=1）
+const createDir = async (page, remotePath) => {
+  const tok = await getToken(page);
+  if (!tok) return { ok: false, reason: 'no-token' };
+  return page.evaluate(async ({ p, tok }) => {
+    const q = new URLSearchParams({ bdstoken: tok, app_id: '250528', web: '1', clienttype: '0', channel: 'chunlei' }).toString();
+    const body = new URLSearchParams({ path: p, isdir: '1', rtype: '1', bdstoken: tok, channel: 'chunlei', app_id: '250528', web: '1', clienttype: '0' }).toString();
+    const r = await fetch('/api/create?' + q, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+    let j = null; try { j = JSON.parse(await r.text()); } catch {}
+    const errno = j ? j.errno : null;
+    return { ok: errno === 0 && !!j, status: r.status, errno, path: j ? j.path : null, raw: JSON.stringify(j).slice(0, 220) };
+  }, { p: remotePath, tok });
+};
+
+// 确保远端目录存在（逐级）。
+// ⚠️ 红线：百度对**已存在**的同名目录不报错，而是**自动加时间戳改名**（实测：
+//    在 /X 已存在时再 create /X 会得到 /X_20260930_083449）。所以绝不能盲目 create，
+//    必须先查父目录；并且 create 后要**核对返回的 path 等于请求的 path**，被改名就是冲突。
+const ensureRemoteDir = async (page, remotePath) => {
+  const norm = '/' + String(remotePath).split('/').filter(Boolean).join('/');
+  if (norm === '/') return { ok: true };
+  const segs = norm.split('/').filter(Boolean);
+  let cur = '';
+  for (const s of segs) {
+    const parent = cur || '/';
+    const target = parent === '/' ? '/' + s : parent + '/' + s;
+    const r = await apiList(page, parent);
+    if (r.errno !== 0) return { ok: false, reason: 'list-failed', dir: parent, errno: r.errno };
+    if (r.list.some((f) => f.isdir && f.name === s)) { cur = target; continue; }
+    const c = await createDir(page, target);
+    if (!c.ok || c.errno !== 0) return { ok: false, reason: 'mkdir-failed', dir: target, raw: c.raw };
+    if (c.path !== target) return { ok: false, reason: 'mkdir-renamed', want: target, got: c.path };
+    log(`  已建目录 ${target}`);
+    cur = target;
+  }
+  return { ok: true };
+};
+
+// 把单个本地文件上传到指定远端目录，并**核对落地文件名完全相等**
+// （百度遇同名会改名为 xxx_YYYYMMDD_HHMMSS.ext，静默接受就等于文件被改名了）
+const uploadOneToDir = async (page, localPath, remoteDir, baseName, localSize) => {
+  const input = page.locator('input[type=file][name=html5uploader]').first();
+  if (!(await input.count())) return { ok: false, reason: 'no-input' };
+  await input.setInputFiles(localPath);
+  const stem = baseName.replace(/(\.[^.]+)$/, '');
+  const t0 = Date.now();
+  while (Date.now() - t0 < 120000) {
+    await page.waitForTimeout(2500);
+    let r; try { r = await apiList(page, remoteDir); } catch { continue; }
+    const hit = r.list.find((f) => !f.isdir && f.name === baseName);
+    if (hit && hit.size === localSize) return { ok: true, size: hit.size };
+    if (hit) return { ok: false, reason: 'size-mismatch', got: hit.size, want: localSize };
+    const renamed = r.list.find((f) => !f.isdir && f.name !== baseName && f.name.startsWith(stem) && /\d{8}_\d{6}/.test(f.name));
+    if (renamed) return { ok: false, reason: 'renamed-by-baidu', got: renamed.name };
+  }
+  return { ok: false, reason: 'timeout' };
+};
+
+// 批量上传本地目录，保持相对结构
+const uploadDir = async (ctx, page, localDir, remoteRoot, opts = {}) => {
+  if (!fs.existsSync(localDir) || !fs.statSync(localDir).isDirectory()) { log('!! 本地目录不存在: ' + localDir); return { ok: false, reason: 'no-local-dir' }; }
+  const root = '/' + String(remoteRoot || '/').split('/').filter(Boolean).join('/');
+  const files = walkLocal(localDir);
+  log(`批量上传 · 本地=${localDir} · 远端=${root} · 文件数=${files.length}`);
+  if (!files.length) { log('本地目录里没有文件'); return { ok: true, total: 0, done: 0, skipped: 0, failed: 0 }; }
+
+  // 收集需要存在的远端目录（含根），浅到深建
+  const need = new Set([root]);
+  for (const f of files) {
+    const segs = f.rel.split('/'); segs.pop();
+    let acc = root === '/' ? '' : root;
+    for (const s of segs) { acc = acc + '/' + s; need.add(acc); }
+  }
+  const sorted = [...need].sort((a, b) => a.split('/').length - b.split('/').length);
+  log(`需要 ${sorted.length} 个远端目录，逐个确保存在（先查后建）`);
+  for (const d of sorted) {
+    const r = await ensureRemoteDir(page, d);
+    if (!r.ok) { log(`!! 目录准备失败: ${d} → ${JSON.stringify(r)}`); return { ok: false, reason: 'mkdir', dir: d, detail: r }; }
+  }
+
+  let done = 0, skipped = 0, failed = 0, bytes = 0;
+  const fails = [];
+  let cur = null;
+  for (const f of files) {
+    const segs = f.rel.split('/'); const name = segs.pop();
+    const remoteDir = (root === '/' ? '' : root) + (segs.length ? '/' + segs.join('/') : '') || '/';
+    const target = (remoteDir === '/' ? '' : remoteDir) + '/' + name;
+
+    // 查重：百度不覆盖，同名会改名为副本
+    const cur_ = await apiList(page, remoteDir);
+    const exist = cur_.list.find((x) => !x.isdir && x.name === name);
+    if (exist) {
+      if (exist.size === f.size) { skipped++; log(`  skip  ${f.rel}（远端已有同名同大小）`); continue; }
+      if (!opts.force) { skipped++; log(`  skip  ${f.rel}（远端已有同名但大小不同 ${exist.size}≠${f.size}；要传请加 --force，百度会生成改名副本）`); continue; }
+      log(`  !! ${f.rel} 远端已有同名，--force 继续（百度可能改名为副本）`);
+    }
+
+    if (remoteDir !== cur) {
+      const info = await gotoRemoteDir(page, remoteDir);
+      cur = remoteDir;
+      log(`  进入 ${remoteDir} · 行数=${info.rows}`);
+      if (info.rows === 0) { failed++; fails.push({ path: target, reason: 'nav-empty' }); log(`  FAIL  ${f.rel}（目录页无行）`); continue; }
+    }
+
+    const r = await uploadOneToDir(page, f.abs, remoteDir, name, f.size);
+    if (r.ok) { done++; bytes += r.size; log(`  ok    ${f.rel}  ${r.size}B`); }
+    else { failed++; fails.push({ path: target, reason: r.reason, got: r.got }); log(`  FAIL  ${f.rel}  (${r.reason}${r.got ? ' → ' + r.got : ''})`); }
+  }
+  log(`批量上传结果: 成功 ${done} · 跳过 ${skipped} · 失败 ${failed} · 共 ${(bytes / 1048576).toFixed(2)} MB`);
+  if (fails.length) fails.slice(0, 10).forEach((x) => log('  失败: ' + JSON.stringify(x)));
+  return { ok: failed === 0, total: files.length, done, skipped, failed, fails };
+};
+
 // ---------------- 分享 ----------------
 // 提取码字符集：剔除 i l o 0 1 —— 这些字符在多数 UI 字体里视觉易混
 // 教训：曾用含数字 1 的随机码（nrj1），用户把 1 看成小写 l 导致「提取码错误」。
@@ -233,21 +493,18 @@ const getToken = async (page) =>
   });
 
 // 创建分享：走内部接口 POST /share/set（/api/share/set 与 /api/share/pset 都是 404）
-const shareFile = async (page, kw, period, pwdArg, opts = {}) => {
+// 按 fs_id 直接创建分享（批量场景用，避免再按名字二次解析造成歧义）
+const shareByFsid = async (page, fsid, name, period, pwdArg) => {
   const pwd = pwdArg || rndPwd();
-  const picked = pickTarget(await findTargets(page, kw, { dir: opts.dir }), kw);
-  if (!picked.ok) return { ok: false, reason: picked.reason || 'not-found' };
-  const meta = picked.meta;
   const tok = await getToken(page);
   if (!tok) { log('!! 未取到 bdstoken'); return { ok: false, reason: 'no-token' }; }
-  log(`分享 · ${meta.name} · fs_id=${meta.fs_id} · ${meta.path} · 有效期=${period}(${period === '0' ? '永久' : period + '天'}) · 提取码=${pwd}`);
 
   const res = await page.evaluate(async ({ fsid, period, pwd, tok }) => {
     const q = new URLSearchParams({ clienttype: '0', app_id: '250528', web: '1', channel: 'chunlei', bdstoken: tok }).toString();
     const body = new URLSearchParams({ fid_list: JSON.stringify([fsid]), period: String(period), pwd, channel: 'chunlei', schannel: '4' }).toString();
     const r = await fetch('/share/set?' + q, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
     return { status: r.status, raw: (await r.text()).slice(0, 900) };
-  }, { fsid: meta.fs_id, period, pwd, tok });
+  }, { fsid, period, pwd, tok });
 
   let j = null;
   try { j = JSON.parse(res.raw); } catch {}
@@ -257,13 +514,22 @@ const shareFile = async (page, kw, period, pwdArg, opts = {}) => {
   }
   const link = j.link || 'https://pan.baidu.com/s/' + j.shorturl;
   log(`✔ 已创建: ${link} · 提取码 ${j.pwd || pwd} · shareid=${j.shareid || ''}`);
-  return { ok: true, link, pwd: j.pwd || pwd, name: meta.name, period, expiretime: j.expiretime };
+  return { ok: true, link, pwd: j.pwd || pwd, name, period, shareid: j.shareid, expiretime: j.expiretime };
+};
+
+const shareFile = async (page, kw, period, pwdArg, opts = {}) => {
+  const picked = pickTarget(await findTargets(page, kw, { dir: opts.dir }), kw);
+  if (!picked.ok) return { ok: false, reason: picked.reason || 'not-found' };
+  const meta = picked.meta;
+  log(`分享 · ${meta.name} · fs_id=${meta.fs_id} · ${meta.path} · 有效期=${period}(${period === '0' ? '永久' : period + '天'})`);
+  return shareByFsid(page, meta.fs_id, meta.name, period, pwdArg);
 };
 
 // 单次匿名探针：用给定提取码访问分享链接，返回是否通过
-const probeShare = async (link, code) => {
-  const b = await chromium.launch({ headless: true, args: ['--disable-blink-features=AutomationControlled'] });
-  try {
+// 单次匿名探针：用给定提取码访问分享链接，返回是否通过。
+// 接受外部 browser，便于批量分享时复用同一个浏览器实例（N 个链接不必开 N 次浏览器）。
+const probeShareIn = async (b, link, code) => {
+  {
     const c = await b.newContext({ userAgent: UA, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1280, height: 900 } });
     const p = await c.newPage();
     let verifyErrno = null, listOk = false, listTitle = '';
@@ -288,7 +554,71 @@ const probeShare = async (link, code) => {
     const title = await p.title();
     await p.screenshot({ path: path.join(SHOTS, `share-probe-${code}.png`), timeout: 20000 }).catch(() => {});
     return { advanced, verifyErrno, listOk, listTitle, title, url: p.url() };
+  }
+};
+
+const probeShare = async (link, code) => {
+  const b = await chromium.launch({ headless: true, args: ['--disable-blink-features=AutomationControlled'] });
+  try { return await probeShareIn(b, link, code); } finally { await b.close(); }
+};
+
+// 批量分享：目录内每个文件建一条分享，逐条匿名验证；反向对照只跑一次（验证器自检）
+const shareDir = async (page, remoteDir, opts = {}) => {
+  const { files, errors } = await walkRemote(page, remoteDir, !!opts.recursive);
+  const period = String(opts.period || 7);
+  log(`批量分享 · 目录=${remoteDir}${opts.recursive ? ' · 递归' : ''} · 文件 ${files.length} 个 · 有效期=${period}(${period === '0' ? '永久' : period + '天'})`);
+  if (errors.length) log(`  !! ${errors.length} 个目录列举失败`);
+  files.forEach((f, i) => { if (i < 40) log(`   - ${f.path}  (${(f.size / 1048576).toFixed(2)}MB)`); });
+  if (files.length > 40) log(`   … 共 ${files.length} 个`);
+  if (!files.length) return { ok: true, total: 0, created: 0 };
+
+  // 安全闸：批量分享会一次性产生多条【对外可见】的链接，必须显式确认
+  if (!opts.yes) {
+    log(`!! 这会创建 ${files.length} 条对外可见的分享链接（默认 ${period} 天）。`);
+    log('!! 确认无误后加 --yes 再执行；本命令是幂等无关的，重复执行会重复创建。');
+    return { ok: false, reason: 'need-confirm', planned: files.length };
+  }
+
+  const items = [], failed = [];
+  for (const f of files) {
+    const r = await shareByFsid(page, f.fs_id, f.name, period, '');
+    if (r.ok) items.push({ name: r.name, path: f.path, link: r.link, pwd: r.pwd, period, shareid: r.shareid });
+    else { failed.push({ path: f.path, reason: r.reason }); log(`  FAIL  ${f.path} (${r.reason})`); }
+  }
+  if (!items.length) return { ok: false, total: files.length, created: 0, failed };
+
+  log(`=== 匿名验证 ${items.length} 条（复用同一浏览器；反向对照跑一次）===`);
+  const b = await chromium.launch({ headless: true, args: ['--disable-blink-features=AutomationControlled'] });
+  let negOk = false;
+  try {
+    const neg = await probeShareIn(b, items[0].link, 'zzzz');
+    negOk = !neg.advanced;
+    log(`  [反向对照] 错码是否被拒 = ${negOk}${negOk ? '' : '  !! 验证器不可信，本次结论作废'}`);
+    for (const it of items) {
+      const pos = await probeShareIn(b, it.link, it.pwd);
+      const want = it.name.replace(/\.[a-z0-9]+$/i, '');
+      it.verified = pos.advanced && pos.listOk && (!want || (pos.listTitle || '').includes(want));
+      it.title = pos.listTitle || pos.title;
+      log(`  ${it.verified ? 'ok  ' : 'FAIL'} ${it.name} → ${it.link} (${it.pwd})`);
+    }
   } finally { await b.close(); }
+
+  // 产出可粘贴的清单
+  const okCount = items.filter((x) => x.verified).length;
+  const md = [
+    `# 分享清单（${new Date().toISOString()}）`,
+    `目录: ${remoteDir} · 有效期: ${period === '0' ? '永久' : period + '天'} · 反向对照: ${negOk ? '通过' : '失败'}`,
+    '',
+    ...items.map((x) => `- ${x.name}\n  - 链接: ${x.link}\n  - 提取码: ${x.pwd}\n  - 匿名验证: ${x.verified ? '通过' : '未通过'}`),
+  ].join('\n');
+  const outMd = path.join(ROOT, 'share-list.md');
+  const outJson = path.join(ROOT, 'share-list.json');
+  fs.writeFileSync(outMd, md, 'utf8');
+  fs.writeFileSync(outJson, JSON.stringify({ remoteDir, period, negOk, items, failed }, null, 2), 'utf8');
+
+  log(`批量分享结果: 创建 ${items.length} · 匿名验证通过 ${okCount}/${items.length} · 失败 ${failed.length}`);
+  log(`清单 -> ${outMd} · ${outJson}`);
+  return { ok: negOk && okCount === items.length, total: files.length, created: items.length, okCount, negOk, failed, items };
 };
 
 // 匿名访客验证 —— 带反向对照。
@@ -410,6 +740,15 @@ const run = async (cmd, a1, a2, a3) => {
     await ctx.close(); process.exit(res && res.ok ? 0 : 6);
   }
 
+  if (cmd === 'download-dir') {
+    if (!a1) { log('用法: node pan.cjs download-dir <网盘目录> [本地目标目录] [--recursive] [--skip-existing]'); await ctx.close(); process.exit(1); }
+    const opts = { recursive: process.argv.includes('--recursive'), skipExisting: process.argv.includes('--skip-existing') };
+    const leaf = path.basename(a1.replace(/\/+$/, '')) || 'root';
+    const dest = a2 || path.join(ROOT, 'downloads', leaf);
+    const res = await downloadDir(ctx, page, a1, dest, opts);
+    await ctx.close(); process.exit(res.ok ? 0 : 6);
+  }
+
   if (cmd === 'upload') {
     if (!a1) { log('用法: node pan.cjs upload <本地文件> [网盘目录] [--force]'); await ctx.close(); process.exit(1); }
     const force = process.argv.includes('--force');
@@ -419,6 +758,29 @@ const run = async (cmd, a1, a2, a3) => {
     if (res.ok) { log('--- 上传链路接口 ---'); [...apis].forEach((a) => log('  ' + a)); }
     await ctx.close();
     process.exit(res.ok ? 0 : (res.reason === 'conflict' ? 7 : 6));
+  }
+
+  if (cmd === 'upload-dir') {
+    if (!a1) { log('用法: node pan.cjs upload-dir <本地目录> [网盘目标目录] [--force]'); await ctx.close(); process.exit(1); }
+    const opts = { force: process.argv.includes('--force') };
+    const res = await uploadDir(ctx, page, a1, a2 || '/', opts);
+    await page.screenshot({ path: path.join(SHOTS, 'upload-dir-after.png'), timeout: 20000 }).catch(() => {});
+    await ctx.close(); process.exit(res.ok ? 0 : 6);
+  }
+
+  if (cmd === 'share-dir') {
+    if (!a1) { log('用法: node pan.cjs share-dir <网盘目录> [--period=7] [--recursive] [--yes]'); await ctx.close(); process.exit(1); }
+    const pArg = (process.argv.find((x) => x.startsWith('--period=')) || '').slice(9);
+    const pIdx = process.argv.indexOf('--period');
+    const opts = {
+      period: pArg || (pIdx >= 0 ? process.argv[pIdx + 1] : '') || '7',
+      recursive: process.argv.includes('--recursive'),
+      yes: process.argv.includes('--yes'),
+    };
+    const res = await shareDir(page, a1, opts);
+    await ctx.close();
+    if (res.reason === 'need-confirm') process.exit(9);
+    process.exit(res.ok ? 0 : 6);
   }
 
   if (cmd === 'share') {

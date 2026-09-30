@@ -189,3 +189,59 @@ GET /api/list?...&dir=/4-工作&…&bdstoken=…   → errno=0，返回该目录
 - `GET /api/recycle/list?...&page=1&num=10&bdstoken=…` → 回收站列表（实测 10 条）。
 
 （`/api/listrecursion` 实测只返回根目录 13 项，**并非真递归**，别指望它。）
+
+## ⚠️ 同名冲突的统一策略：自动加时间戳改名（实测 2026-09-30）
+
+**这是本 skill 里最容易吃亏的一条。** 百度遇到同名冲突**不覆盖、不报错**，而是**自动加时间戳后缀**：
+
+```
+POST /api/create  body: path=/X&isdir=1     # 而 /X 已存在
+→ {"errno":0, "path":"/X_20260930_083449", ...}     ← errno 是 0！路径却被改了
+```
+
+实测**目录和文件都会**这样被改名。推论与后果：
+
+- **绝不能"用 create 来确保目录存在"** —— 每次都会堆出一个 `xxx_YYYYMMDD_HHMMSS` 垃圾目录。
+  必须先 `GET /api/list?dir=<父>` 查存在性，**不存在才** create。
+- **create 之后必须核对返回的 `path` 等于请求的 `path`**；不等就是发生了改名，应作为错误上报。
+- 上传文件同理：落库后用 `/api/list` 核对**文件名完全相等**，否则就是被改名了（静默接受 = 文件被改名）。
+
+## 建目录
+
+```
+POST /api/create?bdstoken=…&app_id=250528&web=1&clienttype=0&channel=chunlei
+body: path=/a/b/c&isdir=1&rtype=1
+→ {"errno":0,"fs_id":…,"isdir":1,"path":"/a/b/c",…}
+```
+
+- **能自动创建多级父目录**（`/x/y/z` 在 `x` 不存在时也能一次建成）。
+- 只需 `bdstoken`，无需签名。
+- ⚠️ 已存在时见上：会被改名，不是报错。
+
+## 递归列目录
+
+`/api/list` 只给一层，**要递归得自己逐层走**（`download-dir --recursive` / `share-dir --recursive` 就是这么做的）。
+`/api/listrecursion` 不是真递归，别用。
+
+## 删除（本 skill **不提供**命令，仅记录事实）
+
+```
+POST /api/filemanager?opera=delete&async=2&onnest=fail&channel=chunlei&bdstoken=…
+body: filelist=["/a","/b"]      → {"errno":0,"taskid":…}   （异步任务）
+```
+
+技能刻意不暴露删除/移动：副作用不可逆。开发期清理测试产物时用过（见 `dev/cleanup-tests.cjs`，
+用**白名单硬匹配**限定可删路径，绝不做前缀匹配）。
+
+## 上传目录：为什么不用 webkitdirectory
+
+页面上第 2 个 `input[type=file][name=html5uploader]` 是 `webkitdirectory`，`setInputFiles(目录)`
+确实能**自动建目录并保持结构**，但实测**会静默改名**：
+
+```
+上传本地 _upload_test_/sub1/b.txt    → 远端 /_upload_test_/sub1/b_20260930_083206.txt
+上传本地 _upload_test2_/docs/报告A.txt → 远端 /_upload_test2_/docs/报告A_20260930_083300.txt
+```
+
+即**每个子目录里最先落库的文件会被改名**（与建目录的改名是同一机制）。所以 `upload-dir`
+改用"逐级先查后建 + 逐文件上传 + 逐个核对文件名"的方式。

@@ -23,3 +23,8 @@ backup-skill-*/
 node_modules/
 Thumbs.db
 desktop.ini
+
+# 开发期临时测试夹具（每次都重建，不入库）
+dev/_*_test_/
+dev/_*_src_/
+dev/_dl_test_/

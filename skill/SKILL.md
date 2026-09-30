@@ -1,7 +1,7 @@
 ---
 name: baidu-netdisk
 description: "通过持久化的浏览器会话操作百度网盘（pan.baidu.com）：浏览/搜索网盘文件、把网盘文件下载到本地、上传本地文件到网盘、创建分享链接（含提取码）。当用户提到百度网盘、网盘、pan.baidu.com、bypy、网盘里的某个文件、把文件传到网盘、从网盘下载、给个网盘分享链接/提取码、分享这个文件时使用。触发词：百度网盘、网盘、上传到网盘、传到网盘、网盘下载、下载到本地、分享链接、提取码、网盘里有没有、列一下网盘、baidu netdisk、baidu pan、share link。不适用：非百度的网盘（阿里云盘、夸克、OneDrive、Google Drive）；也不需要走官方开放平台 OAuth 的场景——本 skill 走的是网页登录会话。"
-version: 2
+version: 3
 created: "2026-09-30"
 updated: "2026-09-30"
 ---
@@ -41,7 +41,21 @@ node "$S\pan.cjs" download <名称关键词> [目标目录]        # 下载（�
 node "$S\pan.cjs" upload <本地文件> [网盘目录] [--force]  # 上传
 node "$S\pan.cjs" share <名称关键词> [有效期] [提取码]     # 分享
 node "$S\share-check.cjs" <分享链接> [提取码]            # 检查任意分享链接可用性
+
+# ---- 批量 ----
+node "$S\pan.cjs" download-dir <网盘目录> [本地目录] [--recursive] [--skip-existing]
+node "$S\pan.cjs" upload-dir <本地目录> [网盘目标目录] [--force]
+node "$S\pan.cjs" share-dir <网盘目录> [--period=7] [--recursive] [--yes]
 ```
+
+批量命令的行为要点：
+
+- `download-dir`：按远端目录**分组导航**（一个目录只导航一次，不是一文件一次），逐文件校验大小；
+  `--recursive` 递归子目录并**在本地保持相同结构**；`--skip-existing` 跳过本地已存在且大小一致的文件。
+- `upload-dir`：**按本地相对结构逐个建目录、逐个上传**，且**逐个核对落地文件名完全相等**。
+  同名冲突默认跳过（`--force` 才传，但百度会改名成副本）。
+- `share-dir`：**没有 `--yes` 只会打印计划并拒绝执行**（退出码 9）。因为批量分享会一次性产生
+  多条**对外可见**的链接。执行后会逐条匿名验证，并把可粘贴清单写到数据目录的 `share-list.md` / `share-list.json`。
 
 有效期取值 `1|7|30|365|0`（0=永久）。
 
