@@ -1,6 +1,6 @@
 {
   "skill_name": "baidu-netdisk",
-  "version": 3,
+  "version": 4,
   "note": "覆盖当前全部命令（verify/list/search/resolve/download/upload/share + share-check + download-dir/upload-dir/share-dir）。断言均为可客观核验项；涉及破坏性/对外可见动作的用例明确要求先征得用户确认。",
   "evals": [
     {
