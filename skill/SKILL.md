@@ -1,7 +1,7 @@
 ---
 name: baidu-netdisk
 description: "通过持久化的浏览器会话操作百度网盘（pan.baidu.com）：浏览/搜索网盘文件、把网盘文件下载到本地、上传本地文件到网盘、创建分享链接（含提取码）。当用户提到百度网盘、网盘、pan.baidu.com、bypy、网盘里的某个文件、把文件传到网盘、从网盘下载、给个网盘分享链接/提取码、分享这个文件时使用。触发词：百度网盘、网盘、上传到网盘、传到网盘、网盘下载、下载到本地、分享链接、提取码、网盘里有没有、列一下网盘、baidu netdisk、baidu pan、share link。不适用：非百度的网盘（阿里云盘、夸克、OneDrive、Google Drive）；也不需要走官方开放平台 OAuth 的场景——本 skill 走的是网页登录会话。"
-version: 1
+version: 2
 created: "2026-09-30"
 updated: "2026-09-30"
 ---
