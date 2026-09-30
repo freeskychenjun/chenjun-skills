@@ -647,24 +647,32 @@ const verifyShare = async (link, pwd, wantName) => {
 // 取全部分享记录（分页 + 按 shareId 去重）。
 // ⚠️ 服务端 count 会随时间变小（百度自动清理过久的分享记录），所以必须分页取全，
 //    不能假设 num=100 一次就拿到所有。
+// 服务器时间（毫秒）。⚠️ 剩余天数**必须**以服务器时间为基准：
+// /share/record 的响应里**没有** server_time，而分享的到期时间戳是服务器侧的，
+// 拿本机 Date.now() 去减，时钟一有偏差就会把"还有几天"算错（评测对照组就因此一度把
+// 7 天后到期的分享误判成"已失效"）。基准时间取自 /api/gettemplatevariable 的 servertime。
+let SRV_NOW_MS = Date.now();
+let SRV_TIME_SRC = 'local';
+
 const fetchShares = async (page) =>
   page.evaluate(async () => {
     const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     const base = { clienttype: 0, app_id: 250528, web: 1, channel: 'chunlei' };
-    const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include' })).json();
+    const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken', 'servertime']) }), { credentials: 'include' })).json();
     const tok = (tv && tv.result && tv.result.bdstoken) || '';
+    const srv = tv && tv.result && tv.result.servertime ? Number(tv.result.servertime) : 0;
     const seen = new Set(), out = [];
     let count = 0;
     for (let p = 1; p <= 20; p++) {
       const j = await (await fetch('/share/record?' + q({ ...base, bdstoken: tok, num: 100, page: p, order: 'ctime', desc: 1, is_batch: 1 }), { credentials: 'include' })).json();
-      if (j.errno !== 0) return { errno: j.errno, msg: j.show_msg || '', list: out, count, pages: p - 1 };
+      if (j.errno !== 0) return { errno: j.errno, msg: j.show_msg || '', list: out, count, pages: p - 1, srv };
       count = j.count || count;
       const batch = j.list || [];
       let fresh = 0;
       batch.forEach((x) => { if (!seen.has(x.shareId)) { seen.add(x.shareId); out.push(x); fresh++; } });
       if (!batch.length || fresh === 0 || out.length >= count) break;
     }
-    return { errno: 0, count, list: out };
+    return { errno: 0, count, list: out, srv };
   });
 
 // ⚠️ 分享的「死」有两种（实测 43 条里 26 条已死），**都不能算永久**：
@@ -680,7 +688,7 @@ const expState = (x) => {
   if (x.expiredType === -1 || p === '分享已过期') return { kind: 'expired', text: '已失效(过期)', daysLeft: null };
   if (!p.startsWith('/')) return { kind: 'dead', text: '已失效(源文件被删)', daysLeft: null, note: p };
   if (!x.lastExpireTime) return { kind: 'forever', text: '永久有效', daysLeft: null };
-  const daysLeft = Math.floor((x.lastExpireTime * 1000 - Date.now()) / 86400000);
+  const daysLeft = Math.floor((x.lastExpireTime * 1000 - SRV_NOW_MS) / 86400000);
   if (daysLeft < 0) return { kind: 'expired', text: `已过期 ${-daysLeft} 天`, daysLeft };
   return { kind: 'active', text: `剩 ${daysLeft} 天`, daysLeft };
 };
@@ -689,9 +697,13 @@ const listShares = async (page, opts = {}) => {
   const r = await fetchShares(page);
   if (r.errno !== 0) { log(`!! /share/record errno=${r.errno} ${r.msg}`); return { ok: false, reason: 'api-error', errno: r.errno }; }
   log(`我的分享 · 服务端 count=${r.count} · 本次取回 ${r.list.length} 条`);
+  // 用服务器时间做基准（取不到才退回本机时钟，并明确告知）
+  if (r.srv) { SRV_NOW_MS = r.srv * 1000; SRV_TIME_SRC = 'server'; }
+  else { SRV_NOW_MS = Date.now(); SRV_TIME_SRC = 'local'; }
+  log(`时间基准 = ${SRV_TIME_SRC === 'server' ? '服务器 servertime' : '⚠️ 本机时钟（未取到 servertime，天数可能有偏差）'}`);
   let list = r.list;
   if (opts.expiring) {
-    const cut = (Date.now() + opts.expiring * 86400000) / 1000;
+    const cut = (SRV_NOW_MS + opts.expiring * 86400000) / 1000;
     list = list.filter((x) => x.lastExpireTime && x.lastExpireTime <= cut);
     log(`筛选：${opts.expiring} 天内将过期 → ${list.length} 条`);
   }
