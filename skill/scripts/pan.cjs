@@ -70,9 +70,12 @@ const apiList = async (page, dir = '/') => {
       tok = (tv && tv.result && tv.result.bdstoken) || '';
     }
     // fetch 必须带超时：实测大目录树长时间并发列举会被服务端拖慢，一条悬挂连接就能把 worker 永远卡住。
-    // ⚠️ .catch 要挂在 fetch(...) 返回的 Promise 上——写成 `await fetch(...).catch` 会对
-    //    await 出来的 Response 调 .catch，直接 TypeError（这个 bug 就是靠 search-dir 回归抓出来的）。
-    const j = await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include', signal: AbortSignal.timeout(30000) }).catch(() => ({ errno: -1, _timeout: true }));
+    // ⚠️ 注意链式顺序：.then(r=>r.json()) 在前、.catch 在后（catch 兜住超时/网络错，返回 errno:-1 的占位）。
+    //    这个函数我连破两次：一次把 .catch 挂到 Response 上（TypeError），一次丢了 .json()（errno:undefined、恒 0 条）。
+    //    两次都是 search-dir 回归当场抓出来的——改这里必须跑 search-dir，别用 list（它走 DOM 不走 apiList）。
+    const j = await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include', signal: AbortSignal.timeout(30000) })
+      .then((r) => r.json())
+      .catch(() => ({ errno: -1, _timeout: true }));
     return { tok, errno: j.errno, list: (j.list || []).map((f) => ({ name: f.server_filename, size: f.size, fs_id: f.fs_id, isdir: !!f.isdir, path: f.path })) };
   }, { dir, tok: _BDSTOKEN });
   if (r.tok) _BDSTOKEN = r.tok;
