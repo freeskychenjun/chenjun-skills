@@ -15,11 +15,11 @@ C:\Users\Administrator\.agents\skills\baidu-netdisk\  ← 发布产物（agent �
 **为什么要分开**：技能目录会被多个 agent 直接读写；没有版本管理时，谁改了什么无从追溯、也无法回滚。
 把「开发」与「发布」分开之后，任何一版技能都能对应到一个确定的提交。
 
-## 技能能力一览（v4+，13 条命令）
+## 技能能力一览（v4+，14 条命令）
 
 | 类别 | 命令 |
 |---|---|
-| 查找 | `list [分类]` · `search <关键词...> [--ext] [--path]`（**多关键字 AND**，空格/逗号分隔）· `resolve <名称>` |
+| 查找 | `list [分类]` · `search <关键词...> [--ext] [--path]`（**多关键字 AND**）· `search-dir <网盘目录> <关键词...>`（**权威遍历**，无 500 召回上限）· `resolve <名称>` |
 | 下载 | `download <名称> [目录]` · `download-dir <网盘目录> [--recursive] [--skip-existing]` |
 | 上传 | `upload <文件> [目录] [--force]` · `upload-dir <本地目录> [目标] [--force]`（保持结构） |
 | 分享 | `share <名称> [有效期] [提取码]` · `share-dir <目录> [--yes]` · `shares [--expiring/--invalid]` · `share-cancel <id.../[--expired]> [--yes]` |
@@ -128,6 +128,7 @@ powershell -File tools\publish.ps1
 | v4 | 分享管理 shares / share-cancel；失效判据 `expiredType === -1`（绝不能用 `lastExpireTime === 0`） |
 | 评测后修复 | 源文件被删的第二种死法（`typicalPath` 不以 `/` 开头；`typicalCategory` 不是有效判据）、shares.json 全量快照不被筛选覆盖、剩余天数改用服务器 servertime |
 | 多关键字 | `search 四方井 报告`（AND；逐词召回取并集，实测整串召回会漏） |
+| 500 上限 | pi agent 实测发现 `/api/search` **每词召回上限 500 条**（撞限静默截断，AND 会漏文件）⇒ `apiSearch` 加 `capped` 检测与显式警告；新增 `search-dir` 走 `/api/list` 权威遍历（8 并发 + bdstoken 缓存，863 目录 162s） |
 
 两轮对照评测的结论：对强 agent，本 skill 的价值是**效率与护栏**（省 3~18 倍探索、消除已知弯路、
 安全闸、零副作用），**不是能力门槛**——详见 `~/.dsh/workspace/reference/百度网盘接入.md` §九/§十。

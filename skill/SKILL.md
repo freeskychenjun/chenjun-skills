@@ -36,6 +36,7 @@ $S = "C:\Users\Administrator\.agents\skills\baidu-netdisk\scripts"
 node "$S\pan.cjs" verify                              # 登录态是否还在（不扫码）
 node "$S\pan.cjs" list [分类]                          # 列文件；分类 all(默认)/video/audio/doc/other/bt
 node "$S\pan.cjs" search <关键词...> [--ext=pdf] [--path] # 全盘搜索（多关键字空格/逗号分隔，AND；递归子目录，写 search-result.json）
+node "$S\pan.cjs" search-dir <网盘目录> <关键词...> [--ext] [--path]  # 权威遍历搜索（不依赖索引、无 500 上限）
 node "$S\pan.cjs" resolve <名称关键词>            # 只解析目标文件（打印路径/fs_id，不做任何改动）
 node "$S\pan.cjs" download <名称关键词> [目标目录]        # 下载（关键词可命中任意子目录，带大小+文件头校验）
 node "$S\pan.cjs" upload <本地文件> [网盘目录] [--force]  # 上传
@@ -100,6 +101,11 @@ node "$S\pan.cjs" share-cancel --expired [--yes]                    # 撤销全�
 `download` / `share` 的「名称关键词」由 `/api/search` 在**全盘（含所有子目录）**解析：
 按 `server_filename` 取**唯一**命中（完全同名优先）；命中多个就报错并列出候选，**不猜**。
 关键词太宽泛时请给更完整的文件名——**不要试图用目录收窄**：`--dir` 不可用（`/api/search` 的 `dir` 只有 `/` 有效，见 `references/pitfalls.md` 4.7）。
+
+⚠️ **搜索接口每词召回上限 500 条**（实测：`洪水`/`廖坊` 都恰好返回 500，撞上限时结果被**静默截断**，
+AND 过滤会漏文件——实测漏了 4 个目标中的 1 个）。命令在撞上限时会显式警告。
+**要完备结果用 `search-dir <网盘目录> <关键词...>`**：走 `/api/list` 递归遍历（权威元数据），
+完全不依赖搜索索引、无此限制；代价是慢（大目录树数分钟）。
 
 ## 安全纪律
 

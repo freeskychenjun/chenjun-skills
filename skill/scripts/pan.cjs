@@ -2,6 +2,7 @@
 //   node pan.cjs verify                             # 验证登录态是否还在（不扫码）+ 抓接口
 //   node pan.cjs list [分类]                         # 列文件；分类 all(默认)/video/audio/doc/other/bt（图片不支持，见下）
 //   node pan.cjs search <关键词...> [--ext=pdf] [--path] # 全盘搜索（多关键字空格/逗号分隔，AND；递归子目录，写 search-result.json）
+//   node pan.cjs search-dir <网盘目录> <关键词...> [--ext] [--path]  # 权威遍历（/api/list 递归，无 500 召回上限，撞上限时用它核对）
 //   node pan.cjs resolve <名称关键词>            # 只解析目标文件（打印路径/fs_id，不做任何改动）
 //   node pan.cjs download <名称关键词> [目标目录]       # 下载（含大小与文件头校验）
 //   node pan.cjs download-dir <网盘目录> [本地目录] [--recursive] [--skip-existing]
@@ -56,16 +57,26 @@ const readListing = async (page) =>
     return out;
   });
 
-// /api/list 权威元数据（不需 sign，只要 bdstoken）；dir 默认根目录
-const apiList = async (page, dir = '/') =>
-  page.evaluate(async (dir) => {
+// /api/list 权威元数据（不需 sign，只要 bdstoken）；dir 默认根目录。
+// bdstoken 进程内缓存：walkRemote 遍历数千目录时，每次都重取一次 token 会白白翻倍请求
+// （实测 863 目录 251s，缓存后明显下降）。
+let _BDSTOKEN = '';
+const apiList = async (page, dir = '/') => {
+  const r = await page.evaluate(async ({ dir, tok }) => {
     const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     const base = { clienttype: 0, app_id: 250528, web: 1 };
-    const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include' })).json();
-    const tok = tv?.result?.bdstoken || '';
-    const j = await (await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include' })).json();
-    return { errno: j.errno, list: (j.list || []).map((f) => ({ name: f.server_filename, size: f.size, fs_id: f.fs_id, isdir: !!f.isdir, path: f.path })) };
-  }, dir);
+    if (!tok) {
+      const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include', signal: AbortSignal.timeout(30000) })).json();
+      tok = (tv && tv.result && tv.result.bdstoken) || '';
+    }
+    // fetch 必须带超时：实测大目录树长时间并发列举会被服务端拖慢，一条悬挂连接就能把 worker 永远卡住
+    const j = await (await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include', signal: AbortSignal.timeout(30000) })).catch(() => ({ errno: -1, _timeout: true }));
+    return { tok, errno: j.errno, list: (j.list || []).map((f) => ({ name: f.server_filename, size: f.size, fs_id: f.fs_id, isdir: !!f.isdir, path: f.path })) };
+  }, { dir, tok: _BDSTOKEN });
+  if (r.tok) _BDSTOKEN = r.tok;
+  delete r.tok;
+  return r;
+};
 
 // /api/search 全盘搜索（只要 bdstoken，无需 sign；recursion=1 递归到所有子目录）
 // ⚠️ 三条实测教训（都踩过）：
@@ -74,6 +85,9 @@ const apiList = async (page, dir = '/') =>
 //   2) 命中是**分词模糊**的，不是「路径/文件名含完整关键词」：关键词「四方井」的 444 个文件里，8 个只是
 //      「四方村 / 走四方 / 四方坪」这类分词命中（路径与文件名都不含「四方井」）⇒ 调用方必须自己再收窄（见 findTargets）。
 //   3) 走的是百度搜索索引，可能不含未索引文件 ⇒「搜到 0 条」不等于「网盘里没有」。
+//   4) **每词召回上限 500 条**（2026-09-30 实测：洪水/廖坊都恰好返回 500，四方井 474 未撞）。
+//      撞上限时结果被**静默截断**，AND 过滤会漏文件（实测漏了 1/4 个 .doc）。
+//      ⇒ capped=true 时调用方必须警告用户；要完备结果改用 search-dir 走 /api/list 权威遍历。
 const apiSearch = async (page, kw, dir = '/') =>
   page.evaluate(async ({ kw, dir }) => {
     const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
@@ -91,7 +105,7 @@ const apiSearch = async (page, kw, dir = '/') =>
       batch.forEach((f) => { if (!seen.has(f.path)) { seen.add(f.path); out.push({ name: f.server_filename, path: f.path, size: f.size, fs_id: f.fs_id, isdir: !!f.isdir, server_mtime: f.server_mtime }); fresh++; } });
       if (!j.has_more || !batch.length || fresh === 0) break;
     }
-    return { errno: 0, list: out, pages };
+    return { errno: 0, list: out, pages, capped: out.length >= 500 };
   }, { kw, dir });
 
 // 多关键字：按空白/中英文逗号切分（search 命令与 findTargets 共用）
@@ -103,15 +117,16 @@ const parseKws = (s) => String(s).split(/[\s,，]+/).map((x) => x.trim()).filter
 // 代价：N 个关键字 = N 倍召回请求（正确优先，慢可接受）。
 const apiSearchMulti = async (page, kws, dir = '/') => {
   const seen = new Set(), out = [];
-  let pages = 0, recalledRaw = 0;
+  let pages = 0, recalledRaw = 0, capped = false;
   for (const kw of kws) {
     const r = await apiSearch(page, kw, dir);
     if (r.errno !== 0) return r;
     pages += r.pages;
     recalledRaw += r.list.length;
+    if (r.capped) capped = true;
     r.list.forEach((f) => { if (!seen.has(f.path)) { seen.add(f.path); out.push(f); } });
   }
-  return { errno: 0, list: out, pages, recalledRaw, kwCount: kws.length };
+  return { errno: 0, list: out, pages, recalledRaw, kwCount: kws.length, capped };
 };
 
 // 由关键词解析目标文件：/api/search 全盘召回 → 本地按文件名收窄（download / share 共用这一套解析）
@@ -121,6 +136,7 @@ const findTargets = async (page, kw, opts = {}) => {
   const single = kws.length === 1;
   const s = single ? await apiSearch(page, kws[0], '/') : await apiSearchMulti(page, kws, '/');   // ⚠️ dir 只有 '/' 有效：给子目录会静默返回 0 条（见 references/pitfalls.md 4.7）
   if (s.errno !== 0) throw new Error('/api/search errno=' + s.errno + ' ' + (s.msg || ''));
+  if (s.capped) log('  !! 召回撞 500 上限——目标解析可能漏文件；要完备清单先用 search-dir 权威遍历核对');
   const files = s.list.filter((f) => !f.isdir);
   const hit = opts.pathMatch ? (f) => kws.every((k) => f.path.includes(k)) : (f) => kws.every((k) => f.name.includes(k));
   // 「完全同名」只在单关键字时有意义；多关键字时 exact 恒空，走 matched 的唯一性判定
@@ -200,20 +216,27 @@ const downloadFile = async (ctx, page, kw, destDir, opts = {}) => {
 
 // ---------------- 批量：公共 ----------------
 
-// 递归列远端目录（靠 /api/list?dir= 逐层走；不用 /api/listrecursion，实测它不是真递归）
+// 递归列远端目录（靠 /api/list?dir= 逐层走；不用 /api/listrecursion，实测它不是真递归）。
+// 并发 8：大目录树有数千个子目录（实测廖坊相关 4350 个），串行要十几分钟，8 并发约 2-3 分钟；
+// /api/list 是只读列表接口，这个量级实测无压力。
 const walkRemote = async (page, dir, recursive) => {
   const files = [], dirs = [], errors = [], seen = new Set();
-  const visit = async (d) => {
-    if (seen.has(d)) return;
-    seen.add(d);
-    const r = await apiList(page, d);
-    if (r.errno !== 0) { errors.push({ dir: d, errno: r.errno }); return; }
-    for (const f of r.list) {
-      if (f.isdir) { dirs.push(f.path); if (recursive) await visit(f.path); }
-      else files.push(f);
+  const queue = [dir];
+  const CONC = 8;
+  const worker = async () => {
+    while (queue.length) {
+      const d = queue.shift();
+      if (seen.has(d)) continue;
+      seen.add(d);
+      const r = await apiList(page, d);
+      if (r.errno !== 0) { errors.push({ dir: d, errno: r.errno }); continue; }
+      for (const f of r.list) {
+        if (f.isdir) { dirs.push(f.path); if (recursive) queue.push(f.path); }
+        else files.push(f);
+      }
     }
   };
-  await visit(dir);
+  await Promise.all(Array.from({ length: CONC }, worker));
   return { files, dirs, errors };
 };
 
@@ -904,6 +927,7 @@ const run = async (cmd, a1, a2, a3) => {
     const pathMode = process.argv.includes('--path');
     const res = kws.length === 1 ? await apiSearch(page, kws[0], dir) : await apiSearchMulti(page, kws, dir);
     if (res.errno !== 0) { log(`!! /api/search errno=${res.errno} ${res.msg}`); await ctx.close(); process.exit(6); }
+    if (res.capped || res.list.length >= 500) log('  !! 召回撞到服务端 500 条上限——结果**可能不完整**，别据此断言「网盘里没有」。要完备清单用：search-dir <网盘目录> <关键词...>（/api/list 权威遍历，无此限）');
     const all = res.list.filter(pathMode ? (f) => kws.every((k) => f.path.includes(k)) : (f) => !f.isdir && kws.every((k) => f.name.includes(k)));
     // 坑：JS 字符串里的单反斜杠会被吃掉，正则实际变成 /.(pdf)$/（任意字符 + pdf），
     // 于是「abcpdf」这类没有扩展名的文件也会被算成 pdf。必须写双反斜杠才是字面量点号。
@@ -918,6 +942,29 @@ const run = async (cmd, a1, a2, a3) => {
     const outFile = path.join(ROOT, 'search-result.json');
     fs.writeFileSync(outFile, JSON.stringify({ keyword: kws.join(' '), keywords: kws, dir, ext: extFlag || null, at: new Date().toISOString(), recalled: res.list.length, matched: list.length, files: list, recalledFiles: res.list }, null, 2), 'utf8');
     log(`结果 -> ${outFile}（files = 文件名精确命中，含 fs_id；recalledFiles = 接口原始召回并集）`);
+    await ctx.close(); process.exit(list.length ? 0 : 4);
+  }
+
+  if (cmd === 'search-dir') {
+    if (pos.length < 2) { log('用法: node pan.cjs search-dir <网盘目录> <关键词...> [--ext=pdf,doc] [--path]'); await ctx.close(); process.exit(1); }
+    const dirArg = pos[0];
+    const kws = parseKws(pos.slice(1).join(' '));
+    const extEq = (process.argv.find((a) => a.startsWith('--ext=')) || '').slice(6);
+    const extIdx = process.argv.indexOf('--ext');
+    const extFlag = (extEq || (extIdx >= 0 ? process.argv[extIdx + 1] : '') || '').toLowerCase();
+    const pathMode = process.argv.includes('--path');
+    log(`权威遍历 ${dirArg}（/api/list 递归，**不依赖搜索索引、无 500 召回上限**）· 关键词「${kws.join(' ')}」（AND）`);
+    const t0 = Date.now();
+    const { files, dirs, errors } = await walkRemote(page, dirArg, true);
+    log(`  遍历完成: ${dirs.length} 个子目录 · ${files.length} 个文件 · 耗时 ${Math.round((Date.now() - t0) / 1000)}s${errors.length ? ` · ⚠ ${errors.length} 个目录列举失败` : ''}`);
+    errors.slice(0, 5).forEach((e) => log(`    失败: ${JSON.stringify(e)}`));
+    const all = files.filter(pathMode ? (f) => kws.every((k) => f.path.includes(k)) : (f) => kws.every((k) => f.name.includes(k)));
+    const list = extFlag ? all.filter((f) => new RegExp('\\.(' + extFlag.split(',').join('|') + ')$', 'i').test(f.name)) : all;
+    log(`  → ${pathMode ? '路径' : '文件名'}含全部关键词 ${all.length} 条${extFlag ? `，其中 .${extFlag} 共 ${list.length} 条` : ''}`);
+    list.forEach((f, i) => log(`  ${String(i + 1).padStart(3)}. ${(f.size / 1048576).toFixed(2)}MB  ${f.path}`));
+    const outFile = path.join(ROOT, 'search-dir-result.json');
+    fs.writeFileSync(outFile, JSON.stringify({ dir: dirArg, keywords: kws, ext: extFlag || null, at: new Date().toISOString(), walkedDirs: dirs.length, walkedFiles: files.length, matched: list.length, files: list, errors }, null, 2), 'utf8');
+    log(`结果 -> ${outFile}`);
     await ctx.close(); process.exit(list.length ? 0 : 4);
   }
 
