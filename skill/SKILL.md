@@ -46,7 +46,21 @@ node "$S\share-check.cjs" <分享链接> [提取码]            # 检查任意�
 node "$S\pan.cjs" download-dir <网盘目录> [本地目录] [--recursive] [--skip-existing]
 node "$S\pan.cjs" upload-dir <本地目录> [网盘目标目录] [--force]
 node "$S\pan.cjs" share-dir <网盘目录> [--period=7] [--recursive] [--yes]
+
+# ---- 分享管理 ----
+node "$S\pan.cjs" shares [--expiring=30] [--invalid] [--limit=20]   # 列出/筛选我的分享（只读）
+node "$S\pan.cjs" share-cancel <shareId...> [--yes]                 # 撤销指定分享（执行后验证链接确已失效）
+node "$S\pan.cjs" share-cancel --expired [--yes]                    # 撤销全部已失效记录（僵尸清理）
 ```
+
+**分享管理要点**（`shares` 是只读的，可放心先跑）：
+
+- 会分页取全并写到数据目录的 `shares.json`。**服务端 `count` 会随时间变小**（百度自动清理过久的分享记录）。
+- **失效判据是 `expiredType === -1`**，不是 `lastExpireTime === 0`——已失效记录的 `lastExpireTime`
+  同样是 0，据此判断会把大量记录错标成"永久有效"（实测 43 条里错了 25 条）。
+- `share-cancel` 撤销前会**先列出将影响哪些分享**（路径/链接/提取码/浏览数）；
+  **多条撤销必须加 `--yes`**（否则退出码 9）；撤销后会**重新拉列表确认已消失 + 抽验链接确已失效**，
+  不采信接口的 `errno:0`。
 
 批量命令的行为要点：
 

@@ -9,6 +9,8 @@
 //   node pan.cjs upload-dir <本地目录> [网盘目标目录] [--force]  # 批量上传并保持相对结构（逐个校验文件名未被改名）
 //   node pan.cjs share <名称关键词> [有效期] [提取码]    # 分享（创建后自动做匿名访客验证，含反向对照）
 //   node pan.cjs share-dir <网盘目录> [--period=7] [--recursive] [--yes]  # 批量分享（无 --yes 只打印计划）
+//   node pan.cjs shares [--expiring=N] [--invalid] [--limit=N]   # 我的分享管理（列表/筛选，只读）
+//   node pan.cjs share-cancel <shareId...> [--yes]               # 撤销分享（执行后独立验证链接确已失效）
 // 关键词查找一律走 /api/search（全盘递归）：根目录列表点不到子目录里的文件，而网盘文件几乎都在子目录。
 // /api/search 是分词模糊匹配（"四方井" 会召回 "四方村"/"走四方"），结果必须本地按文件名再收窄。
 // 搜索无副作用（只读）；但走的是百度搜索索引，可能漏掉未索引文件。
@@ -640,6 +642,145 @@ const verifyShare = async (link, pwd, wantName) => {
   return { ok: posOk && negOk, pos, neg, negOk };
 };
 
+// ---------------- 分享管理 ----------------
+
+// 取全部分享记录（分页 + 按 shareId 去重）。
+// ⚠️ 服务端 count 会随时间变小（百度自动清理过久的分享记录），所以必须分页取全，
+//    不能假设 num=100 一次就拿到所有。
+const fetchShares = async (page) =>
+  page.evaluate(async () => {
+    const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const base = { clienttype: 0, app_id: 250528, web: 1, channel: 'chunlei' };
+    const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include' })).json();
+    const tok = (tv && tv.result && tv.result.bdstoken) || '';
+    const seen = new Set(), out = [];
+    let count = 0;
+    for (let p = 1; p <= 20; p++) {
+      const j = await (await fetch('/share/record?' + q({ ...base, bdstoken: tok, num: 100, page: p, order: 'ctime', desc: 1, is_batch: 1 }), { credentials: 'include' })).json();
+      if (j.errno !== 0) return { errno: j.errno, msg: j.show_msg || '', list: out, count, pages: p - 1 };
+      count = j.count || count;
+      const batch = j.list || [];
+      let fresh = 0;
+      batch.forEach((x) => { if (!seen.has(x.shareId)) { seen.add(x.shareId); out.push(x); fresh++; } });
+      if (!batch.length || fresh === 0 || out.length >= count) break;
+    }
+    return { errno: 0, count, list: out };
+  });
+
+// ⚠️ 失效判据（实测 2026-09-30，43 条里 25 条已失效）：
+//    权威字段是 **expiredType === -1**；同时 typicalPath 被替换成「分享已过期」、typicalCategory 变 -1。
+//    **绝不能用 lastExpireTime === 0 判「永久」** —— 已失效的记录它同样是 0，
+//    据此判断会把 58% 的记录错标成"永久有效"（我第一版就是这么错的）。
+const expState = (x) => {
+  if (x.expiredType === -1 || (x.typicalPath || '') === '分享已过期') return { kind: 'expired', text: '已失效', daysLeft: null };
+  if (!x.lastExpireTime) return { kind: 'forever', text: '永久有效', daysLeft: null };
+  const daysLeft = Math.floor((x.lastExpireTime * 1000 - Date.now()) / 86400000);
+  if (daysLeft < 0) return { kind: 'expired', text: `已过期 ${-daysLeft} 天`, daysLeft };
+  return { kind: 'active', text: `剩 ${daysLeft} 天`, daysLeft };
+};
+
+const listShares = async (page, opts = {}) => {
+  const r = await fetchShares(page);
+  if (r.errno !== 0) { log(`!! /share/record errno=${r.errno} ${r.msg}`); return { ok: false, reason: 'api-error', errno: r.errno }; }
+  log(`我的分享 · 服务端 count=${r.count} · 本次取回 ${r.list.length} 条`);
+  let list = r.list;
+  if (opts.expiring) {
+    const cut = (Date.now() + opts.expiring * 86400000) / 1000;
+    list = list.filter((x) => x.lastExpireTime && x.lastExpireTime <= cut);
+    log(`筛选：${opts.expiring} 天内将过期 → ${list.length} 条`);
+  }
+  if (opts.invalid) {
+    list = list.filter((x) => x.status !== 0 || expState(x).kind === 'expired');
+    log(`筛选：已失效/已过期 → ${list.length} 条`);
+  }
+  if (opts.limit) list = list.slice(0, opts.limit);
+
+  log('序号  状态        浏览  提取码  文件 / 链接');
+  list.forEach((x, i) => {
+    const e = expState(x);
+    log(`${String(i + 1).padStart(3)}.  ${e.text.padEnd(10)}  ${String(x.vCnt || 0).padStart(4)}  ${(x.passwd || '-').padEnd(6)}  ${x.typicalPath || '(无路径)'}`);
+    log(`      ${x.shortlink}   shareId=${x.shareId}  expiredType=${x.expiredType}  ${x.oriExpiredType === 0 ? '(永久)' : `(原设 ${x.oriExpiredType}天)`}`);
+  });
+  const stat = list.reduce((a, x) => { const k = expState(x).kind; a[k] = (a[k] || 0) + 1; return a; }, {});
+  log(`小计: 有效 ${stat.active || 0} · 永久 ${stat.forever || 0} · 已失效 ${stat.expired || 0}`);
+  if (!list.length) log('（无匹配记录）');
+
+  const outJson = path.join(ROOT, 'shares.json');
+  fs.writeFileSync(outJson, JSON.stringify({ at: new Date().toISOString(), count: r.count, total: r.list.length, filtered: list.length, list }, null, 2), 'utf8');
+  log(`完整记录 -> ${outJson}`);
+  return { ok: true, count: r.count, total: r.list.length, filtered: list.length, list };
+};
+
+// 撤销分享。默认只做计划；多条需 --yes。执行后**独立验证**（重新拉列表 + 抽验链接确已失效）
+const cancelShares = async (page, ids, opts = {}) => {
+  // 注意顺序：先处理 --expired（它自己会去查列表），再要求显式 id
+  if (!ids.length && !opts.expired) { log('!! 需要显式给出 shareId（数字）；为避免误删，不支持通配或按时间批量。'); return { ok: false, reason: 'no-ids' }; }
+  let targets = [];
+  if (opts.expired) {
+    const r = await fetchShares(page);
+    targets = r.list.filter((x) => expState(x).kind === 'expired' || x.status !== 0);
+    log(`--expired：已失效/已过期共 ${targets.length} 条`);
+  } else {
+    const r = await fetchShares(page);
+    const miss = ids.filter((id) => !r.list.some((x) => String(x.shareId) === String(id)));
+    targets = ids.map((id) => r.list.find((x) => String(x.shareId) === String(id))).filter(Boolean);
+    if (miss.length) log(`!! 不在你的分享列表里（跳过）: ${miss.join(', ')}`);
+  }
+  if (!targets.length) { log('没有可撤销的记录'); return { ok: false, reason: 'none-found' }; }
+
+  log(`将撤销 ${targets.length} 条（对方手上的链接会立即失效）：`);
+  targets.slice(0, 20).forEach((x) => log(`   - ${x.typicalPath} · ${x.shortlink} · 提取码 ${x.passwd} · 浏览 ${x.vCnt || 0}`));
+  if (targets.length > 20) log(`   … 共 ${targets.length} 条`);
+
+  if (targets.length > 1 && !opts.yes) {
+    log('!! 撤销多条会让别人手上的链接批量失效。确认后加 --yes 再执行。');
+    return { ok: false, reason: 'need-confirm', planned: targets.length };
+  }
+
+  const idsToCancel = targets.map((x) => x.shareId);
+  const res = await page.evaluate(async (ids) => {
+    const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const base = { clienttype: 0, app_id: 250528, web: 1, channel: 'chunlei' };
+    const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include' })).json();
+    const tok = (tv && tv.result && tv.result.bdstoken) || '';
+    const r = await fetch('/share/cancel?' + q({ ...base, bdstoken: tok }), {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'shareid_list=[' + ids.join(',') + ']',
+    });
+    return { status: r.status, raw: (await r.text()).slice(0, 300) };
+  }, idsToCancel);
+  log('撤销接口响应: ' + res.raw);
+
+  // ---- 独立验证：不要采信 errno:0 ----
+  const after = await fetchShares(page);
+  const stillThere = idsToCancel.filter((id) => after.list.some((x) => String(x.shareId) === String(id)));
+  log(`复核：列表里仍存在的 = ${stillThere.length ? JSON.stringify(stillThere) : '无'}`);
+
+  const first = targets[0];
+  const chk = await checkShareDead(first.shortlink);
+  log(`抽验链接 ${first.shortlink} → ${chk.dead ? '已失效 ✔' : '仍可访问 !!'}  (${chk.title})`);
+
+  const ok = stillThere.length === 0 && chk.dead;
+  log(ok ? '✔ 撤销已验证生效' : '!! 撤销未完全生效');
+  return { ok, cancelled: idsToCancel.length, stillThere, linkDead: chk.dead };
+};
+
+// 匿名检查某分享链接是否已失效
+const checkShareDead = async (link) => {
+  const b = await chromium.launch({ headless: true, args: ['--disable-blink-features=AutomationControlled'] });
+  try {
+    const c = await b.newContext({ userAgent: UA, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1280, height: 900 } });
+    const p = await c.newPage();
+    await p.goto(link, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    await p.waitForTimeout(5000);
+    const title = await p.title();
+    const text = await p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 200));
+    const dead = /链接不存在|已经被取消|已失效|来晚了/.test(text) || /链接不存在/.test(title);
+    return { dead, title, text };
+  } finally { await b.close(); }
+};
+
 // ---------------- 主流程 ----------------
 const run = async (cmd, a1, a2, a3) => {
   // 位置参数（关键词/目标目录/有效期…）要把 --xxx 选项及其取值排除掉
@@ -647,7 +788,7 @@ const run = async (cmd, a1, a2, a3) => {
   const pos = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dir' || a === '--ext') { i++; continue; }   // 这两个选项带取值（--dir 已废弃，仅吃掉它的取值以免混进位置参数）
+    if (['--dir', '--ext', '--expiring', '--limit', '--period'].includes(a)) { i++; continue; }  // 这些选项带取值，吃掉以免混进位置参数
     if (a.startsWith('--')) continue;
     pos.push(a);
   }
@@ -766,6 +907,34 @@ const run = async (cmd, a1, a2, a3) => {
     const res = await uploadDir(ctx, page, a1, a2 || '/', opts);
     await page.screenshot({ path: path.join(SHOTS, 'upload-dir-after.png'), timeout: 20000 }).catch(() => {});
     await ctx.close(); process.exit(res.ok ? 0 : 6);
+  }
+
+  // 取 --opt=值 或 --opt 值 两种写法的取值
+  const flagVal = (name) => {
+    const eq = process.argv.find((x) => x.startsWith(name + '='));
+    if (eq) return eq.slice(name.length + 1);
+    const i = process.argv.indexOf(name);
+    return i >= 0 ? (process.argv[i + 1] || '') : '';
+  };
+
+  if (cmd === 'shares') {
+    const res = await listShares(page, {
+      expiring: Number(flagVal('--expiring')) || 0,
+      invalid: process.argv.includes('--invalid'),
+      limit: Number(flagVal('--limit')) || 0,
+    });
+    await ctx.close(); process.exit(res.ok ? 0 : 6);
+  }
+
+  if (cmd === 'share-cancel') {
+    const nums = pos.filter((x) => /^\d+$/.test(x));
+    const res = await cancelShares(page, process.argv.includes('--expired') ? [] : nums, {
+      yes: process.argv.includes('--yes'),
+      expired: process.argv.includes('--expired'),
+    });
+    await ctx.close();
+    if (res.reason === 'need-confirm') process.exit(9);
+    process.exit(res.ok ? 0 : 6);
   }
 
   if (cmd === 'share-dir') {

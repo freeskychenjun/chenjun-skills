@@ -245,3 +245,41 @@ body: filelist=["/a","/b"]      → {"errno":0,"taskid":…}   （异步任务�
 
 即**每个子目录里最先落库的文件会被改名**（与建目录的改名是同一机制）。所以 `upload-dir`
 改用"逐级先查后建 + 逐文件上传 + 逐个核对文件名"的方式。
+
+## 分享管理（实测 2026-09-30）
+
+```
+GET /share/record?clienttype=0&app_id=250528&web=1&channel=chunlei&bdstoken=…
+     &num=100&page=1&order=ctime&desc=1&is_batch=1
+→ {"errno":0,"count":43,"list":[{…39 个字段…}]}
+```
+
+常用字段：
+
+| 字段 | 含义 |
+|---|---|
+| `shareId` | 撤销时用（`shareid_list=[…]`） |
+| `shortlink` / `shorturl` | 完整分享链接 / 短码 |
+| `passwd` | 提取码 |
+| `typicalPath` | 被分享文件的路径；**已失效时会被替换成字符串 `"分享已过期"`** |
+| `vCnt` / `tCnt` / `dCnt` | 浏览次数 / 转存次数 / 下载次数 |
+| `oriExpiredType` | 创建时选的有效期：0=永久、7、30、365 |
+| `lastExpireTime` | 到期时间戳；**但 0 既可能是"永久"也可能是"已失效"——不可单独作判据** |
+| **`expiredType`** | **失效判据：`-1` = 已失效**；正常为 `0` 或 `1` |
+| `typicalCategory` | 已失效时变 `-1` |
+
+⚠️ **失效判据必须用 `expiredType === -1`**（辅以 `typicalPath === '分享已过期'`）。
+用 `lastExpireTime === 0` 判"永久"会错判——实测 43 条里 25 条已失效，而它们 `lastExpireTime` 都是 0。
+
+⚠️ **`count` 会随时间变小**：同一账号早先 `count=66`，后一天变成 43（百度自动清理过久的分享记录）。
+所以取列表必须**分页 + 按 `shareId` 去重**，不能假设 `num=100` 一页拿到全部。
+
+撤销：
+
+```
+POST /share/cancel?…&bdstoken=…   body: shareid_list=[1631425684]
+→ {"errno":0}
+```
+
+（`/share/delete`、`/api/share/cancel` 均 404。）撤销后链接返回"百度网盘-链接不存在"。
+实测一次创建的分享 `vCnt` 会随访问增长（例：16 → 递增），可用来判断链接被谁用过。
