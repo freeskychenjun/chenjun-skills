@@ -1,7 +1,7 @@
 // 百度网盘 · 统一入口
 //   node pan.cjs verify                             # 验证登录态是否还在（不扫码）+ 抓接口
 //   node pan.cjs list [分类]                         # 列文件；分类 all(默认)/video/audio/doc/other/bt（图片不支持，见下）
-//   node pan.cjs search <关键词> [--ext=pdf] [--path] # 全盘搜索（/api/search 递归 + 本地精确过滤）
+//   node pan.cjs search <关键词...> [--ext=pdf] [--path] # 全盘搜索（多关键字空格/逗号分隔，AND；递归子目录，写 search-result.json）
 //   node pan.cjs resolve <名称关键词>            # 只解析目标文件（打印路径/fs_id，不做任何改动）
 //   node pan.cjs download <名称关键词> [目标目录]       # 下载（含大小与文件头校验）
 //   node pan.cjs download-dir <网盘目录> [本地目录] [--recursive] [--skip-existing]
@@ -94,13 +94,37 @@ const apiSearch = async (page, kw, dir = '/') =>
     return { errno: 0, list: out, pages };
   }, { kw, dir });
 
+// 多关键字：按空白/中英文逗号切分（search 命令与 findTargets 共用）
+const parseKws = (s) => String(s).split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
+
+// 多关键字召回：**逐词**调用 /api/search，按 path 去重取并集。
+// 为什么不拿整串去搜：接口是分词模糊的，整串「四方井 报告」的召回并不等于
+// 「同时含两词」的文件（实测会漏）；逐词召回 + 本地 AND 过滤才完备。
+// 代价：N 个关键字 = N 倍召回请求（正确优先，慢可接受）。
+const apiSearchMulti = async (page, kws, dir = '/') => {
+  const seen = new Set(), out = [];
+  let pages = 0, recalledRaw = 0;
+  for (const kw of kws) {
+    const r = await apiSearch(page, kw, dir);
+    if (r.errno !== 0) return r;
+    pages += r.pages;
+    recalledRaw += r.list.length;
+    r.list.forEach((f) => { if (!seen.has(f.path)) { seen.add(f.path); out.push(f); } });
+  }
+  return { errno: 0, list: out, pages, recalledRaw, kwCount: kws.length };
+};
+
 // 由关键词解析目标文件：/api/search 全盘召回 → 本地按文件名收窄（download / share 共用这一套解析）
+// kw 支持多关键字（空格/逗号分隔，AND 语义）：`download "四方井 报告"` 会匹配名字同时含两词的文件
 const findTargets = async (page, kw, opts = {}) => {
-  const s = await apiSearch(page, kw, '/');   // ⚠️ dir 只有 '/' 有效：给子目录会静默返回 0 条（见 references/pitfalls.md 4.7）
+  const kws = parseKws(kw);
+  const single = kws.length === 1;
+  const s = single ? await apiSearch(page, kws[0], '/') : await apiSearchMulti(page, kws, '/');   // ⚠️ dir 只有 '/' 有效：给子目录会静默返回 0 条（见 references/pitfalls.md 4.7）
   if (s.errno !== 0) throw new Error('/api/search errno=' + s.errno + ' ' + (s.msg || ''));
   const files = s.list.filter((f) => !f.isdir);
-  const hit = opts.pathMatch ? (f) => f.path.includes(kw) : (f) => f.name.includes(kw);
-  return { recalled: s.list.length, matched: files.filter(hit), exact: files.filter((f) => f.name === kw) };
+  const hit = opts.pathMatch ? (f) => kws.every((k) => f.path.includes(k)) : (f) => kws.every((k) => f.name.includes(k));
+  // 「完全同名」只在单关键字时有意义；多关键字时 exact 恒空，走 matched 的唯一性判定
+  return { recalled: s.list.length, matched: files.filter(hit), exact: single ? files.filter((f) => f.name === kws[0]) : [] };
 };
 
 // 从候选中选唯一目标；有歧义只报告不猜（下载/分享点错文件，比报错更糟）
@@ -867,29 +891,33 @@ const run = async (cmd, a1, a2, a3) => {
   }
 
   if (cmd === 'search') {
-    if (!a1) { log('用法: node pan.cjs search <关键词> [--ext=pdf,doc] [--path]'); await ctx.close(); process.exit(1); }
     const dir = '/';   // ⚠️ 实测 dir 只有 '/' 有效：给 /4-工作、/4-工作/、/4-工作/历年项目/ 一律返回 0 条
-    if (a2 && a2 !== '/') log(`!! 忽略目录参数「${a2}」：/api/search 只支持 dir=/（给子目录会静默返回 0 条，别据此判断「网盘里没有」）`);
+    // 多关键字：**所有位置参数都是关键字**（空格分隔即可，也可用逗号），AND 语义。
+    // 以 / 开头的位置参数视为想传目录，警告并剔除（目录本来就不支持，别让它混进关键字）
+    const dirLike = pos.filter((x) => String(x).startsWith('/'));
+    if (dirLike.length) log(`!! 忽略目录参数「${dirLike.join(' ')}」：/api/search 只支持 dir=/（给子目录会静默返回 0 条，别据此判断「网盘里没有」）`);
+    const kws = parseKws(pos.filter((x) => !String(x).startsWith('/')).join(' '));
+    if (!kws.length) { log('用法: node pan.cjs search <关键词...> [--ext=pdf,doc] [--path]   # 多关键字空格/逗号分隔，AND'); await ctx.close(); process.exit(1); }
     const extEq = (process.argv.find((a) => a.startsWith('--ext=')) || '').slice(6);
     const extIdx = process.argv.indexOf('--ext');
     const extFlag = (extEq || (extIdx >= 0 ? process.argv[extIdx + 1] : '') || '').toLowerCase();
     const pathMode = process.argv.includes('--path');
-    const res = await apiSearch(page, a1, dir);
+    const res = kws.length === 1 ? await apiSearch(page, kws[0], dir) : await apiSearchMulti(page, kws, dir);
     if (res.errno !== 0) { log(`!! /api/search errno=${res.errno} ${res.msg}`); await ctx.close(); process.exit(6); }
-    const all = res.list.filter(pathMode ? (f) => f.path.includes(a1) : (f) => !f.isdir && f.name.includes(a1));
+    const all = res.list.filter(pathMode ? (f) => kws.every((k) => f.path.includes(k)) : (f) => !f.isdir && kws.every((k) => f.name.includes(k)));
     // 坑：JS 字符串里的单反斜杠会被吃掉，正则实际变成 /.(pdf)$/（任意字符 + pdf），
     // 于是「abcpdf」这类没有扩展名的文件也会被算成 pdf。必须写双反斜杠才是字面量点号。
     const list = extFlag ? all.filter((f) => new RegExp('\\.(' + extFlag.split(',').join('|') + ')$', 'i').test(f.name)) : all;
-    log(`关键词「${a1}」（目录 ${dir}）`);
-    log(`  接口召回 ${res.list.length} 条 —— 分词模糊命中，含路径/内容相关，已按 path 去重（请求 ${res.pages} 页）`);
-    log(`  → ${pathMode ? '路径' : '文件名'}含完整关键词 ${all.length} 条${extFlag ? `，其中 .${extFlag} 共 ${list.length} 条` : ''}`);
+    log(`关键词「${kws.join(' ')}」（${kws.length} 个，${kws.length > 1 ? 'AND——文件名需同时含每个词' : '单关键字'}；目录 ${dir}）`);
+    log(`  接口召回 ${res.list.length} 条${kws.length > 1 ? `（${kws.length} 词逐词召回后按 path 去重并集，原始合计 ${res.recalledRaw} 条）` : ' —— 分词模糊命中，含路径/内容相关，已按 path 去重'}（请求 ${res.pages} 页）`);
+    log(`  → ${pathMode ? '路径' : '文件名'}含全部关键词 ${all.length} 条${extFlag ? `，其中 .${extFlag} 共 ${list.length} 条` : ''}`);
     const byExt = {};
     list.forEach((f) => { const e = (f.name.match(/\.([^.]+)$/) || [, '(无扩展名)'])[1].toLowerCase(); byExt[e] = (byExt[e] || 0) + 1; });
     if (!extFlag) log(`  扩展名分布 ${JSON.stringify(byExt)}`);
     list.forEach((f, i) => log(`  ${String(i + 1).padStart(3)}. ${(f.size / 1048576).toFixed(2)}MB  ${f.path}`));
     const outFile = path.join(ROOT, 'search-result.json');
-    fs.writeFileSync(outFile, JSON.stringify({ keyword: a1, dir, ext: extFlag || null, at: new Date().toISOString(), recalled: res.list.length, matched: list.length, files: list, recalledFiles: res.list }, null, 2), 'utf8');
-    log(`结果 -> ${outFile}（files = 文件名精确命中，含 fs_id；recalledFiles = 接口原始召回）`);
+    fs.writeFileSync(outFile, JSON.stringify({ keyword: kws.join(' '), keywords: kws, dir, ext: extFlag || null, at: new Date().toISOString(), recalled: res.list.length, matched: list.length, files: list, recalledFiles: res.list }, null, 2), 'utf8');
+    log(`结果 -> ${outFile}（files = 文件名精确命中，含 fs_id；recalledFiles = 接口原始召回并集）`);
     await ctx.close(); process.exit(list.length ? 0 : 4);
   }
 

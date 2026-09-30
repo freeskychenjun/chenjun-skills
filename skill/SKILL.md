@@ -35,7 +35,7 @@ $S = "C:\Users\Administrator\.agents\skills\baidu-netdisk\scripts"
 
 node "$S\pan.cjs" verify                              # 登录态是否还在（不扫码）
 node "$S\pan.cjs" list [分类]                          # 列文件；分类 all(默认)/video/audio/doc/other/bt
-node "$S\pan.cjs" search <关键词> [--ext=pdf] # 全盘搜索（递归子目录，写 search-result.json）
+node "$S\pan.cjs" search <关键词...> [--ext=pdf] [--path] # 全盘搜索（多关键字空格/逗号分隔，AND；递归子目录，写 search-result.json）
 node "$S\pan.cjs" resolve <名称关键词>            # 只解析目标文件（打印路径/fs_id，不做任何改动）
 node "$S\pan.cjs" download <名称关键词> [目标目录]        # 下载（关键词可命中任意子目录，带大小+文件头校验）
 node "$S\pan.cjs" upload <本地文件> [网盘目录] [--force]  # 上传
