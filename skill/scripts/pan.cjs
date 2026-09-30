@@ -69,8 +69,10 @@ const apiList = async (page, dir = '/') => {
       const tv = await (await fetch('/api/gettemplatevariable?' + q({ ...base, fields: JSON.stringify(['bdstoken']) }), { credentials: 'include', signal: AbortSignal.timeout(30000) })).json();
       tok = (tv && tv.result && tv.result.bdstoken) || '';
     }
-    // fetch 必须带超时：实测大目录树长时间并发列举会被服务端拖慢，一条悬挂连接就能把 worker 永远卡住
-    const j = await (await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include', signal: AbortSignal.timeout(30000) })).catch(() => ({ errno: -1, _timeout: true }));
+    // fetch 必须带超时：实测大目录树长时间并发列举会被服务端拖慢，一条悬挂连接就能把 worker 永远卡住。
+    // ⚠️ .catch 要挂在 fetch(...) 返回的 Promise 上——写成 `await fetch(...).catch` 会对
+    //    await 出来的 Response 调 .catch，直接 TypeError（这个 bug 就是靠 search-dir 回归抓出来的）。
+    const j = await fetch('/api/list?' + q({ ...base, dir, order: 'name', desc: '0', showempty: '0', page: '1', num: '500', bdstoken: tok }), { credentials: 'include', signal: AbortSignal.timeout(30000) }).catch(() => ({ errno: -1, _timeout: true }));
     return { tok, errno: j.errno, list: (j.list || []).map((f) => ({ name: f.server_filename, size: f.size, fs_id: f.fs_id, isdir: !!f.isdir, path: f.path })) };
   }, { dir, tok: _BDSTOKEN });
   if (r.tok) _BDSTOKEN = r.tok;
