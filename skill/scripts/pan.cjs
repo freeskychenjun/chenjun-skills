@@ -667,18 +667,18 @@ const fetchShares = async (page) =>
     return { errno: 0, count, list: out };
   });
 
-// ⚠️ 分享的「死」有三种（实测 43 条里 25+1 条已死），**都不能算永久**：
+// ⚠️ 分享的「死」有两种（实测 43 条里 26 条已死），**都不能算永久**：
 //   ① 已过期：expiredType === -1（typicalPath 被改写成 "分享已过期"）
-//   ② 源文件被删：typicalCategory === -1 且 typicalPath 变成 "分享的文件已被删除"（不是以 / 开头的路径）
-//   ③ 期满了但字段未更新：lastExpireTime 已过
-// **绝不能用 `lastExpireTime === 0` 判「永久」**——①②两种死的 lastExpireTime 也都是 0
-// （实测：据此判断会把 26/43 条错标成"永久有效"，错判率 60%）。
+//   ② 源文件被删：typicalPath 变成占位文案 "分享的文件已被删除"（**不以 / 开头**）
+// **绝不能用 `lastExpireTime === 0` 判「永久」**——①②两种死的 lastExpireTime 也都是 0。
+//
+// ⚠️ 也**不能用 `typicalCategory === -1`** 判死：实测它同时出现在"已过期""源文件被删"
+//    和 **5 条正常记录**（例如 /3-图片/2025年8月陈诗玥写真）里，作为判据会引入假阳性。
+//    唯一可靠的「源文件被删」判据是 **typicalPath 不以 / 开头**。
 const expState = (x) => {
   const p = x.typicalPath || '';
   if (x.expiredType === -1 || p === '分享已过期') return { kind: 'expired', text: '已失效(过期)', daysLeft: null };
-  if (x.typicalCategory === -1 || !p.startsWith('/')) {
-    return { kind: 'dead', text: '已失效(源文件被删)', daysLeft: null, note: p };
-  }
+  if (!p.startsWith('/')) return { kind: 'dead', text: '已失效(源文件被删)', daysLeft: null, note: p };
   if (!x.lastExpireTime) return { kind: 'forever', text: '永久有效', daysLeft: null };
   const daysLeft = Math.floor((x.lastExpireTime * 1000 - Date.now()) / 86400000);
   if (daysLeft < 0) return { kind: 'expired', text: `已过期 ${-daysLeft} 天`, daysLeft };
