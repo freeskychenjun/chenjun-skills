@@ -45,10 +45,10 @@ cd "D:\DSH工作区\百度网盘"
 git add -A ; git commit -m "..."
 
 # 3) 先看会改什么（推荐）
-pwsh -File tools\publish.ps1 -DryRun
+powershell -File tools\publish.ps1 -DryRun
 
 # 4) 正式发布（发布后自动逐文件 MD5 校验）
-pwsh -File tools\publish.ps1
+powershell -File tools\publish.ps1
 ```
 
 发布是**镜像**语义：目标目录里不属于源码的文件会被删除。`-DryRun` 会把这类文件标成 `-` 让你先看清楚。
@@ -76,3 +76,18 @@ pwsh -File tools\publish.ps1
    正确做法是把改动搬回 `skill\` 再发布。
 3. **改了技能内容后重新扫描可能不生效**，新会话才会加载新版（技能目录的扫描时机由 DSH 决定）。
 4. 调试脚本放 `dev\`，不要放 `skill\`——`skill\` 里的东西会原样发布给 agent 看。
+5. **本机只有 Windows PowerShell 5.1（没有 `pwsh` 7）**，因此：
+   - 调用脚本用 `powershell -File ...`，**不是** `pwsh -File ...`。
+   - **任何含中文的 `.ps1` 必须存成 UTF-8 带 BOM。** 5.1 会把无 BOM 的文件按 ANSI(GBK) 解析，
+     中文变乱码并直接语法报错（本项目的 `publish.ps1` 就踩过一次，报错形如
+     `Say "鐩爣宸叉槸鏈€鏂?` → `Missing closing ')'`）。
+     转换办法（`write` 类工具通常写的是无 BOM 的 UTF-8）：
+
+     ```powershell
+     $p = 'tools\publish.ps1'
+     $t = [System.IO.File]::ReadAllText($p, [System.Text.UTF8Encoding]::new($false))
+     [System.IO.File]::WriteAllText($p, $t, [System.Text.UTF8Encoding]::new($true))
+     ```
+
+     校验前 3 字节应为 `EF BB BF`；也可用
+     `[System.Management.Automation.Language.Parser]::ParseFile()` 做语法自检。
