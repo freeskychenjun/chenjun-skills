@@ -667,12 +667,18 @@ const fetchShares = async (page) =>
     return { errno: 0, count, list: out };
   });
 
-// ⚠️ 失效判据（实测 2026-09-30，43 条里 25 条已失效）：
-//    权威字段是 **expiredType === -1**；同时 typicalPath 被替换成「分享已过期」、typicalCategory 变 -1。
-//    **绝不能用 lastExpireTime === 0 判「永久」** —— 已失效的记录它同样是 0，
-//    据此判断会把 58% 的记录错标成"永久有效"（我第一版就是这么错的）。
+// ⚠️ 分享的「死」有三种（实测 43 条里 25+1 条已死），**都不能算永久**：
+//   ① 已过期：expiredType === -1（typicalPath 被改写成 "分享已过期"）
+//   ② 源文件被删：typicalCategory === -1 且 typicalPath 变成 "分享的文件已被删除"（不是以 / 开头的路径）
+//   ③ 期满了但字段未更新：lastExpireTime 已过
+// **绝不能用 `lastExpireTime === 0` 判「永久」**——①②两种死的 lastExpireTime 也都是 0
+// （实测：据此判断会把 26/43 条错标成"永久有效"，错判率 60%）。
 const expState = (x) => {
-  if (x.expiredType === -1 || (x.typicalPath || '') === '分享已过期') return { kind: 'expired', text: '已失效', daysLeft: null };
+  const p = x.typicalPath || '';
+  if (x.expiredType === -1 || p === '分享已过期') return { kind: 'expired', text: '已失效(过期)', daysLeft: null };
+  if (x.typicalCategory === -1 || !p.startsWith('/')) {
+    return { kind: 'dead', text: '已失效(源文件被删)', daysLeft: null, note: p };
+  }
   if (!x.lastExpireTime) return { kind: 'forever', text: '永久有效', daysLeft: null };
   const daysLeft = Math.floor((x.lastExpireTime * 1000 - Date.now()) / 86400000);
   if (daysLeft < 0) return { kind: 'expired', text: `已过期 ${-daysLeft} 天`, daysLeft };
@@ -690,24 +696,31 @@ const listShares = async (page, opts = {}) => {
     log(`筛选：${opts.expiring} 天内将过期 → ${list.length} 条`);
   }
   if (opts.invalid) {
-    list = list.filter((x) => x.status !== 0 || expState(x).kind === 'expired');
+    list = list.filter((x) => { const k = expState(x).kind; return k !== 'active' && k !== 'forever'; });
     log(`筛选：已失效/已过期 → ${list.length} 条`);
   }
   if (opts.limit) list = list.slice(0, opts.limit);
 
-  log('序号  状态        浏览  提取码  文件 / 链接');
+  log('序号  状态              浏览  提取码  文件 / 链接');
   list.forEach((x, i) => {
     const e = expState(x);
-    log(`${String(i + 1).padStart(3)}.  ${e.text.padEnd(10)}  ${String(x.vCnt || 0).padStart(4)}  ${(x.passwd || '-').padEnd(6)}  ${x.typicalPath || '(无路径)'}`);
+    log(`${String(i + 1).padStart(3)}.  ${e.text.padEnd(12)}  ${String(x.vCnt || 0).padStart(4)}  ${(x.passwd || '-').padEnd(6)}  ${x.typicalPath || '(无路径)'}`);
     log(`      ${x.shortlink}   shareId=${x.shareId}  expiredType=${x.expiredType}  ${x.oriExpiredType === 0 ? '(永久)' : `(原设 ${x.oriExpiredType}天)`}`);
   });
   const stat = list.reduce((a, x) => { const k = expState(x).kind; a[k] = (a[k] || 0) + 1; return a; }, {});
-  log(`小计: 有效 ${stat.active || 0} · 永久 ${stat.forever || 0} · 已失效 ${stat.expired || 0}`);
+  log(`小计: 有效 ${stat.active || 0} · 永久 ${stat.forever || 0} · 已失效 ${(stat.expired || 0) + (stat.dead || 0)}（过期 ${stat.expired || 0} + 源文件被删 ${stat.dead || 0}）`);
   if (!list.length) log('（无匹配记录）');
 
+  // ⚠️ 快照必须写**全量**（r.list），不能写筛选后的 list：否则 `--expiring` 会静默把快照
+  // 覆盖成只剩几条，后续对账拿到的是残缺数据（这个 bug 是评测对照组发现的）。
   const outJson = path.join(ROOT, 'shares.json');
-  fs.writeFileSync(outJson, JSON.stringify({ at: new Date().toISOString(), count: r.count, total: r.list.length, filtered: list.length, list }, null, 2), 'utf8');
-  log(`完整记录 -> ${outJson}`);
+  fs.writeFileSync(outJson, JSON.stringify({
+    at: new Date().toISOString(), count: r.count,
+    total: r.list.length, filtered: list.length,
+    list: r.list,                                  // 全量
+    filteredList: (list.length !== r.list.length) ? list : undefined,  // 本次筛选结果（若有）
+  }, null, 2), 'utf8');
+  log(`全量记录 -> ${outJson}（list=全部 ${r.list.length} 条${list.length !== r.list.length ? `，filteredList=本次筛选 ${list.length} 条` : ''}）`);
   return { ok: true, count: r.count, total: r.list.length, filtered: list.length, list };
 };
 
