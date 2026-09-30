@@ -28,3 +28,6 @@ desktop.ini
 dev/_*_test_/
 dev/_*_src_/
 dev/_dl_test_/
+
+# 评测工作区（含 profile 副本与 run 产物，体积大且含登录凭据）
+eval-workspace/
