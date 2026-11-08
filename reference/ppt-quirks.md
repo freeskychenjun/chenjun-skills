@@ -26,6 +26,7 @@
 - `Shapes.AddShape` 出来的形状**默认名是中文**（"圆角矩形 1"/"椭圆 3"），`-Name` 参数在 v1.29 才被 `shape` 命令消费（此前静默丢弃）→ 给形状命名后 `connect` 才能按名找到。
 - 打开不存在的路径 = 新建空稿（`slides:0`），需先 `slide -Action add`；`open` 冷启动约 17 s，之后每命令 0.5–1.2 s；`chart` 每条 12–14 s（内嵌工作簿轮询）。
 - 临时稿 `close` 后 `wpp` 进程数归 0（本机同机的 `wps.exe` 是别的任务的 Word 接管实例，别按映像名杀）。
+- **`Shape.IsPlaceholder` 在 WPS 12.1 经 late binding 取不到**（2026-11-08 破案，v1.39 修）：C# `(int)sh.IsPlaceholder` 抛异常、PowerShell 里取到 null ⇒ 任何依赖它的判断恒 false（v1.38 及以前的 title/notes 占位符探测在 WPS 上一直是瞎的，快照里 `ph` 全为 0）。正解：读 `sh.PlaceholderFormat.Type`（Title=1、Body=2、Date=3、SlideNumber=13 等；普通形状取到 0 或抛异常）。v1.39 已统一收口到 `PlaceholderTypeOf()`。
 
 ## 2026-11-02 · v1.31 成品版式（cards/stats/timeline/process/compare/summary/gallery/split）
 

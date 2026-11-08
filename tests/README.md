@@ -68,6 +68,9 @@ PASS ps1-syntax                            0.1s  27 .ps1 parsed
 - 断言集中在断言脚本（Python 用 python-pptx / python-docx / openpyxl 独立算期望值，见 `tests\ppt\check.py`）；
 - 退出码 `0` = 通过，非 `0` = 失败（runner 只看退出码）；
 - 绝不修改被跟踪的语料，只操作临时副本。
+- `tests\ppt\run_v139.ps1`（v1.39）—— **35 条断言**，用 `make_v139_deck.py` 现造 16:9 夹具（装饰出血页 / 13 pt 浅色小字页 / 空白版式页 / 1728×985 宽图），
+  由 `check_v139.py` 独立判定 A1–A9：textbox 默认字体/边距/`fits`、notes 空白版式读写（幂等 + 只读）、`theme -Detect` 采样、
+  `crop` 精确摆放（≤2 pt 或 `readjusted`）、`diff` 页号位移（`indexShift`）、`check` 装饰出血（12→0 blocker）、`render` 超采样与 `artifactHint`。
 
 单独跑某个驱动器也可以，例如：
 
@@ -106,7 +109,7 @@ python tests\word\check_normalize.py --fixture "D:\path\to\real-report.docx"
 |---|---|
 | `tests\word\` | 语料生成（`make_corpus.py` / `make_edits.py` / `make_audit_fixture.py`）、`validate.py`、表格题注（`captions\`）、`table -Action normalize`（`check_normalize.py` + `make_normalize_fixture.py`） |
 | `tests\excel\` | `check_hint.py` / `check_tray.py` / `check_hint_lease.py` / `check_window_heal.py`（WPS 层手工验收）、`run_data.ps1` 数据层回归（由数据侧维护） |
-| `tests\ppt\` | `make_*.py` 夹具生成器 + `check_*.py` 独立 oracle + `run_*.ps1` 驱动器（replace / check / deliver / master / chapters / chart） |
+| `tests\ppt\` | `make_*.py` 夹具生成器 + `check_*.py` 独立 oracle + `run_*.ps1` 驱动器（replace / check / deliver / master / chapters / chart / v139） |
 | `tests\multi-task\` | `ranges.json` 章节图 + `check_tasks.ps1`（split / merge / plan 回归） |
 | `tests\out-fast\` | `run_all.ps1` 的生成物（gitignore） |
 

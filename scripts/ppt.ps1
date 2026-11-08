@@ -40,6 +40,9 @@ param(
     [string]$MinSeverity,
     [string]$Config,
     [switch]$ExitCode,
+    # check -Strict / -IgnoreDecor (v1.39): decor-outframe severity + strict blocker gate
+    [switch]$Strict,
+    [switch]$IgnoreDecor,
     # comment / export / picture options
     [string]$Format,
     [string]$New,
@@ -115,6 +118,9 @@ param(
     [switch]$Reset,
 # theme -Probe: test whether this deck accepts Presentation.Tags (v1.32 theme mirror)
     [switch]$Probe,
+    # theme -Detect (v1.39): sample the deck's real colours/fonts instead of the default template
+    [switch]$Detect,
+    [int]$DetectPages = 0,
     [string]$Set,
     [string]$Mode,
     [string]$Shapes,
@@ -132,9 +138,14 @@ param(
     [switch]$Italic,
     [string]$Color,
     [string]$Align,
+    # textbox -Margin (v1.39): inner text margins in pt; -1 keeps the WPS default
+    [double]$Margin = -1,
     # render options
     [string]$Out,
     [string]$Width,
+    # render -Supersample / -NoSupersample (v1.39): rasterise the EMF at 2x then downscale
+    [switch]$Supersample,
+    [switch]$NoSupersample,
     # misc
     [string]$Since,
     [string]$Tag,
@@ -288,6 +299,9 @@ switch ($Command) {
         if ($T -ge 0) { $request['t'] = $T }
         if ($W -gt 0) { $request['w'] = $W }
         if ($H -gt 0) { $request['h'] = $H }
+        # v1.39: pass margin through whenever it was given, so "-Margin -1" (keep the WPS
+        # defaults) reaches the helper; only an absent -Margin falls back to the 0 default.
+        if ($PSBoundParameters.ContainsKey('Margin')) { $request['margin'] = $Margin }
         Add-Format-Fields $PSBoundParameters
     }
     'image' {
@@ -469,7 +483,8 @@ switch ($Command) {
         if ($Clear) { $request['clear'] = $true }
         elseif ($TextFile) { $request['textFile'] = (Resolve-FullPath $TextFile) }
         elseif ($Text) { $request['text'] = $Text }
-        else { Write-Error-Json 'BAD_ARGS' 'notes needs -Text/-TextFile (or -Clear)' }
+        # v1.39: no payload = read the notes back (mode: placeholder|textbox); the old wrapper
+        # rejected that form even though reading a page's notes is a normal thing to want.
     }
     'view' {
         if (-not $Doc) { Write-Error-Json 'BAD_ARGS' 'view needs -Doc' }
@@ -482,6 +497,8 @@ switch ($Command) {
         if ($Apply) { $request['apply'] = $true }
         if ($Reset) { $request['reset'] = $true }
         if ($Probe) { $request['probe'] = $true }
+        if ($Detect) { $request['detect'] = $true }
+        if ($DetectPages -gt 0) { $request['detectPages'] = $DetectPages }
     }
     'audit' {
         if (-not $Doc) { Write-Error-Json 'BAD_ARGS' 'audit needs -Doc' }
@@ -497,6 +514,8 @@ switch ($Command) {
         if ($MinSeverity) { $request['minSeverity'] = $MinSeverity }
         if ($Config) { $request['config'] = Resolve-FullPath $Config }
         if ($Out) { $request['out'] = Resolve-FullPath $Out }
+        if ($Strict) { $request['strict'] = $true }
+        if ($IgnoreDecor) { $request['ignoreDecor'] = $true }
     }
     'outline' {
         # titles + bullets + notes -> markdown/json (feeds the "write me a script" flow)
@@ -533,6 +552,9 @@ switch ($Command) {
         $request['out'] = Resolve-FullPath $Out
         $request['width'] = if ($Width) { [int]$Width } else { 1100 }
         if ($Overview) { $request['overview'] = $true }
+        # v1.39 supersampling: -Supersample turns it on, -NoSupersample turns it off explicitly
+        if ($PSBoundParameters.ContainsKey('Supersample')) { $request['supersample'] = [bool]$Supersample }
+        elseif ($PSBoundParameters.ContainsKey('NoSupersample')) { $request['supersample'] = (-not $NoSupersample) }
     }
     'snapshot' {
         if (-not $Doc) { Write-Error-Json 'BAD_ARGS' 'snapshot needs -Doc' }
@@ -646,13 +668,15 @@ switch ($Command) {
 $paramAliases = @{
     HintTag = 'tag'; KeepCrop = 'resetCrop'; FitInside = 'keepSize'; SlideMark = 'slideMark'; NoSlideMark = 'slideMark'
     Image = 'path'
+    # v1.39: the negative render switch answers to the same request key (supersample = false)
+    NoSupersample = 'supersample'
 }
 $paramCommandSkips = @{
     '*' = @('ExitCode')
     'text' = @('Expect', 'Text', 'TextFile', 'Shape', 'ShapeIdx', 'Slide')
 }
 Invoke-WocParamCheck -ScriptRoot $PSScriptRoot -Command $Command -Bound $PSBoundParameters -Request $request `
-    -Aliases $paramAliases -FormatFields $formatFields -CommandSkips $paramCommandSkips -DefaultValues @{ From = 1; Count = 0; Index = 0; Max = 200; Slide = 0; ShapeIdx = 0; L = -1; T = -1; W = 0; H = 0 }
+    -Aliases $paramAliases -FormatFields $formatFields -CommandSkips $paramCommandSkips -DefaultValues @{ From = 1; Count = 0; Index = 0; Max = 200; Slide = 0; ShapeIdx = 0; L = -1; T = -1; W = 0; H = 0; Margin = -1; DetectPages = 0 }
 $json = $request | ConvertTo-Json -Depth 12 -Compress
 
 # Transport: resident daemon first, then one-shot - both live in woc-app-common.ps1 and both hand

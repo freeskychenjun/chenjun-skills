@@ -107,6 +107,58 @@ internal static partial class Program
         return (fw / spanX) / (fh / spanY);
     }
 
+    /// <summary>GDI+ crop of an image file to a target aspect ratio, so the placement needs no
+    /// COM crop at all (WPS re-lays a frame it cropped, but never a plain picture).  A too-wide
+    /// picture is cut horizontally at shareX, a too-tall one vertically at shareY: 0 = keep the
+    /// near edge, 0.5 = centre, 1 = far edge.  Returns a temp PNG, or null when the file cannot
+    /// be read (the caller then keeps the COM crop and warns).</summary>
+    private static string PreCropToAspect(string path, double targetAspect, double shareX, double shareY)
+    {
+        try
+        {
+            if (targetAspect <= 0.01) return null;
+            using (System.Drawing.Image src = System.Drawing.Image.FromFile(path))
+            {
+                int sw = src.Width, sh = src.Height;
+                if (sw < 1 || sh < 1) return null;
+                double have = (double)sw / sh;
+                int cw = sw, ch = sh, cx = 0, cy = 0;
+                if (have > targetAspect)
+                {
+                    cw = (int)Math.Round(sh * targetAspect);
+                    if (cw < 1) cw = 1;
+                    cx = (int)Math.Round((sw - cw) * shareX);
+                    if (cx < 0) cx = 0;
+                    if (cx > sw - cw) cx = sw - cw;
+                }
+                else if (have < targetAspect)
+                {
+                    ch = (int)Math.Round(sw / targetAspect);
+                    if (ch < 1) ch = 1;
+                    cy = (int)Math.Round((sh - ch) * shareY);
+                    if (cy < 0) cy = 0;
+                    if (cy > sh - ch) cy = sh - ch;
+                }
+                using (System.Drawing.Bitmap dst = new System.Drawing.Bitmap(cw, ch))
+                {
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(dst))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(src, new System.Drawing.Rectangle(0, 0, cw, ch),
+                            new System.Drawing.Rectangle(cx, cy, cw, ch), System.Drawing.GraphicsUnit.Pixel);
+                    }
+                    string dir = Path.Combine(Path.GetTempPath(), PptTempDirName);
+                    Directory.CreateDirectory(dir);
+                    string dest = Path.Combine(dir, "precrop-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".png");
+                    dst.Save(dest, System.Drawing.Imaging.ImageFormat.Png);
+                    return dest;
+                }
+            }
+        }
+        catch (Exception) { return null; }
+    }
+
     private static object CropCmd(Bag a)
     {
         dynamic p = RequirePres(a, true);
@@ -242,10 +294,69 @@ internal static partial class Program
         // .Width/.Height once a crop is in place stretches the picture to the frame (the fractions
         // stay, the render ignores them), so the frame is sized FIRST and never touched again -
         // the box is then whatever the crop leaves, read back below.
-        double frameW = ShapeD(pic, "width", 0), frameH = ShapeD(pic, "height", 0);        double backCL = ToD(TryGet(() => (object)pic.PictureFormat.CropLeft, (object)-1));
+        double frameW = ShapeD(pic, "width", 0), frameH = ShapeD(pic, "height", 0);
+        double backCL = ToD(TryGet(() => (object)pic.PictureFormat.CropLeft, (object)-1));
         double backCT = ToD(TryGet(() => (object)pic.PictureFormat.CropTop, (object)-1));
         double backCR = ToD(TryGet(() => (object)pic.PictureFormat.CropRight, (object)-1));
         double backCB = ToD(TryGet(() => (object)pic.PictureFormat.CropBottom, (object)-1));
+
+        // Measured: WPS re-lays the frame after a COM crop (a 1728x985 source cropped into a
+        // 580x540 box read back 676.6pt wide, 96.6pt past the page edge).  Measure that drift
+        // and, when the picture came from -Path, replace it with a GDI+ pre-cropped PNG inserted
+        // at exactly l/t/w/h: a plain picture is not re-laid, so its frame is the box.
+        double expectW = w, expectH = h;
+        if (fit == "contain" && fileAspect > 0)
+        {
+            if (fileAspect > w / Math.Max(h, 1)) { expectW = w; expectH = w / fileAspect; }
+            else { expectH = h; expectW = h * fileAspect; }
+        }
+        double driftX = Math.Abs(frameW - expectW), driftY = Math.Abs(frameH - expectH);
+        double driftPct = Math.Max(driftX / Math.Max(expectW, 1), driftY / Math.Max(expectH, 1)) * 100;
+        bool fromPath = path != null && path.Length > 0;
+        bool readjusted = false;
+        string mode = "comcrop";
+        string fallbackProblem = null;
+        if ((driftX > 2 || driftY > 2) && fit == "cover" && fromPath)
+        {
+            // pre-crop the file to the box aspect (the focus says where the cut is taken from)
+            // and place it as a plain picture: WPS cannot move a frame it did not crop
+            string pre = PreCropToAspect(path, w / Math.Max(h, 1), shareX, shareY);
+            if (pre == null) fallbackProblem = "the picture could not be read for the pre-crop fallback";
+            else
+            {
+                string ins = null;
+                try
+                {
+                    ins = AsciiTempCopy(pre);
+                    dynamic np = slide.Shapes.AddPicture(ins, 0, -1, (float)l, (float)t, (float)w, (float)h);
+                    try { np.LockAspectRatio = 0; } catch (Exception) { }
+                    try { np.Width = (float)w; np.Height = (float)h; } catch (Exception) { }
+                    try { np.Left = (float)l; np.Top = (float)t; } catch (Exception) { }
+                    // the pre-cropped file is the right content already: drop the COM-cropped one.
+                    // If it cannot be removed, drop the new one instead and keep the old picture,
+                    // so the slide never ends up with two copies of the same photo.
+                    try { pic.Delete(); }
+                    catch (Exception e)
+                    {
+                        try { np.Delete(); } catch (Exception) { }
+                        throw new Fail("COM_ERROR", "could not remove the COM-cropped picture: " + Clean(e.Message));
+                    }
+                    pic = np;
+                    string nm2 = a.Str("name", null);
+                    if (nm2 != null && nm2.Length > 0) { try { pic.Name = nm2; } catch (Exception) { } }
+                    mode = "precrop";
+                    readjusted = true;
+                    backCL = 0; backCT = 0; backCR = 0; backCB = 0;
+                    frameW = ShapeD(pic, "width", w);
+                    frameH = ShapeD(pic, "height", h);
+                    driftX = Math.Abs(frameW - w);
+                    driftY = Math.Abs(frameH - h);
+                    driftPct = Math.Max(driftX / Math.Max(w, 1), driftY / Math.Max(h, 1)) * 100;
+                }
+                catch (Exception e) { fallbackProblem = Clean(e.Message); }
+                finally { TryDelete(ins); TryDelete(pre); }
+            }
+        }
 
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["slide"] = a.Int("slide", 0);
@@ -256,17 +367,40 @@ internal static partial class Program
         r["pictureAspect"] = Math.Round(fileAspect, 3);
         r["frame"] = BoxOf(pic);
         r["boxActual"] = BoxOf(pic);
-        r["cropReadBack"] = new Dictionary<string, object> {
-            { "left", Math.Round(backCL, 4) }, { "top", Math.Round(backCT, 4) },
-            { "right", Math.Round(backCR, 4) }, { "bottom", Math.Round(backCB, 4) }
-        };
-        if (fit == "cover" && backCL + backCT + backCR + backCB <= 0.0001)
-            r["warning"] = "WPS read the crop back as zero: the picture is stretched to the box instead of cut. Nothing was cut -"
-                         + " check the render, and if this matters place the picture with image -W/-H instead";
+        r["readjusted"] = readjusted;
+        r["mode"] = mode;
+        r["driftX"] = Math.Round(driftX, 1);
+        r["driftY"] = Math.Round(driftY, 1);
+        r["driftPct"] = Math.Round(driftPct, 1);
+        r["cropReadBack"] = mode == "precrop"
+            ? new Dictionary<string, object> {
+                { "left", 0.0 }, { "top", 0.0 }, { "right", 0.0 }, { "bottom", 0.0 }, { "mode", "precrop" }
+            }
+            : new Dictionary<string, object> {
+                { "left", Math.Round(backCL, 4) }, { "top", Math.Round(backCT, 4) },
+                { "right", Math.Round(backCR, 4) }, { "bottom", Math.Round(backCB, 4) }
+            };
+        List<string> warnings = new List<string>();
+        if (mode == "comcrop" && fit == "cover" && backCL + backCT + backCR + backCB <= 0.0001)
+            warnings.Add("WPS read the crop back as zero: the picture is stretched to the box instead of cut. Nothing was cut -"
+                       + " check the render, and if this matters pre-crop the file and place it with image -W/-H instead");
+        if (driftPct > 2)
+        {
+            string wmsg = "the frame landed " + Math.Round(driftPct, 0) + "% off the requested box (WPS re-lays the frame after a COM crop)";
+            if (mode == "comcrop")
+                wmsg += fallbackProblem == null
+                    ? "; for pixel-exact placement pre-crop the file and use image -L -T -W -H (crop is for re-framing an existing picture)"
+                    : " and the pre-crop fallback could not run (" + fallbackProblem + "); for pixel-exact placement pre-crop the file and use image -L -T -W -H";
+            warnings.Add(wmsg);
+        }
+        if (warnings.Count > 0) r["warning"] = string.Join("; ", warnings.ToArray());
         r["crop"] = new Dictionary<string, object> {
             { "left", Math.Round(cropL, 4) }, { "top", Math.Round(cropT, 4) },
             { "right", Math.Round(cropR, 4) }, { "bottom", Math.Round(cropB, 4) },
-            { "units", "fraction of the picture; written to WPS as points (fraction x scaled size)" }
+            { "applied", mode },
+            { "units", mode == "precrop"
+                ? "fraction of the picture; applied by the GDI+ pre-crop (a temp PNG is cut, no COM crop is written)"
+                : "fraction of the picture; written to WPS as points (fraction x scaled size)" }
         };
         r["wasCropped"] = new Dictionary<string, object> {
             { "w", Math.Round(frameBeforeW, 1) }, { "h", Math.Round(frameBeforeH, 1) },
@@ -286,7 +420,11 @@ internal static partial class Program
                     + " or -Fit contain to show it whole";
             }
         }
-        r["note"] = "the cut and the focus are right; the frame may end up a few points off the requested box (WPS re-lays the frame after every crop write - measured), so look at boxActual and render the slide";
+        r["note"] = mode == "precrop"
+            ? "placed as a GDI+ pre-cropped PNG at exactly l/t/w/h (no COM crop was written, so WPS cannot re-lay the frame);"
+              + " the hard rule for pixel-exact placement is pre-crop + image -L -T -W -H - crop is for re-framing an existing picture"
+            : "the cut and the focus are right; WPS re-lays the frame after a COM crop, so boxActual may be off the requested box;"
+              + " the hard rule for pixel-exact placement is pre-crop + image -L -T -W -H (crop is for re-framing an existing picture); render the slide";
         return r;
     }
 

@@ -810,16 +810,25 @@ internal static partial class Program
         return string.Equals(name, MarkShapeName, StringComparison.Ordinal);
     }
 
+    /// <summary>Placeholder type of a shape, or 0 when it is not a placeholder.
+    /// WPS 12.1 returns an unusable Shape.IsPlaceholder through late binding (the value cannot be
+    /// cast to int, so every "if (sh.IsPlaceholder)" test silently failed and title/body/notes
+    /// placeholders were invisible), so ask PlaceholderFormat.Type instead: it reports 1/2/3/4/9/13
+    /// for placeholders and throws or yields nothing for plain shapes.</summary>
+    internal static int PlaceholderTypeOf(dynamic sh)
+    {
+        try { return Convert.ToInt32(TryGet(() => (object)sh.PlaceholderFormat.Type, (object)0), CultureInfo.InvariantCulture); }
+        catch (Exception) { return 0; }
+    }
+
     private static object ShapeInfo(dynamic sh, int i, int textLimit)
     {
         Dictionary<string, object> d = new Dictionary<string, object>();
         d["i"] = i;
         d["name"] = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
         d["type"] = Convert.ToString(TryGet(() => (object)((int)sh.Type).ToString(CultureInfo.InvariantCulture), "?"), CultureInfo.InvariantCulture);
-        bool isPh = false; int phType = 0;
-        try { isPh = (int)sh.IsPlaceholder != 0; } catch (Exception) { }
-        if (isPh) phType = (int)TryGet(() => (object)sh.PlaceholderFormat.Type, (object)0);
-        d["ph"] = isPh ? (phType == 1 ? "title" : phType == 2 ? "body" : Convert.ToString(phType, CultureInfo.InvariantCulture)) : null;
+        int phType = PlaceholderTypeOf(sh);
+        d["ph"] = phType != 0 ? (phType == 1 ? "title" : phType == 2 ? "body" : Convert.ToString(phType, CultureInfo.InvariantCulture)) : null;
         d["l"] = Convert.ToString(TryGet(() => (object)Math.Round(Convert.ToDouble(sh.Left, CultureInfo.InvariantCulture), 1), 0), CultureInfo.InvariantCulture);
         d["t"] = Convert.ToString(TryGet(() => (object)Math.Round(Convert.ToDouble(sh.Top, CultureInfo.InvariantCulture), 1), 0), CultureInfo.InvariantCulture);
         d["w"] = Convert.ToString(TryGet(() => (object)Math.Round(Convert.ToDouble(sh.Width, CultureInfo.InvariantCulture), 1), 0), CultureInfo.InvariantCulture);
@@ -861,8 +870,7 @@ internal static partial class Program
         for (int k = 1; k <= count; k++)
         {
             dynamic sh = slide.Shapes.Item(k);
-            try { if ((int)sh.IsPlaceholder != 0 && (int)sh.PlaceholderFormat.Type == 1) return sh; }
-            catch (Exception) { }
+            if (PlaceholderTypeOf(sh) == 1) return sh;
         }
         for (int k = 1; k <= count; k++)
         {
@@ -1711,8 +1719,7 @@ internal static partial class Program
                 for (int k = 1; k <= count; k++)
                 {
                     dynamic cand = slide.Shapes.Item(k);
-                    try { if ((int)cand.IsPlaceholder != 0 && (int)cand.PlaceholderFormat.Type == 1) { sh = cand; break; } }
-                    catch (Exception) { }
+                    if (PlaceholderTypeOf(cand) == 1) { sh = cand; break; }
                 }
                 if (sh == null)
                     for (int k = 1; k <= count; k++)
@@ -1800,13 +1807,60 @@ internal static partial class Program
         if (boxName != null) { try { tb.Name = boxName; } catch (Exception) { } }
         dynamic tr = tb.TextFrame.TextRange;
         tr.Text = TextFrom(a).Replace("\\n", "\n");
+        // v1.39 (P0-1): -Font absent => inherit the deck theme font (what slide -Preset and the
+        // Kinds.cs layouts do); a hand-made textbox used to fall back to WPS's SimSun default.
+        string font = a.Str("font", null);
+        bool fontInherited = false;
+        if (font == null || font.Trim().Length == 0) { font = DeckTheme.Load(p).Font; fontInherited = true; }
         ApplyFont(tr, a);
-        try { tb.TextFrame.WordWrap = -1; } catch (Exception) { }
+        try { tr.Font.Name = font; tr.Font.NameFarEast = font; } catch (Exception) { }
+        dynamic tf = tb.TextFrame;
+        // v1.39 (P0-1): zero the ~7.2 pt default frame margins, or honour -Margin <pt>.
+        // margin 0 is a valid explicit value; a negative margin keeps the WPS defaults (escape hatch).
+        double margin = a.Has("margin") ? a.Dbl("margin", 0) : 0;
+        if (margin >= 0)
+        {
+            try { tf.MarginLeft = (float)margin; tf.MarginRight = (float)margin; tf.MarginTop = (float)margin; tf.MarginBottom = (float)margin; }
+            catch (Exception) { }
+        }
+        try { tf.VerticalAnchor = 1; } catch (Exception) { }
+        try { tf.WordWrap = -1; } catch (Exception) { }
+        // WPS re-fit the box when the text was written: put the requested geometry back so the
+        // box (and the fits check below) uses the size the caller asked for, like Kinds.cs does.
+        try { tb.Left = (float)l; tb.Top = (float)t; tb.Width = (float)w; tb.Height = (float)h; } catch (Exception) { }
         string name = Convert.ToString(TryGet(() => (object)tb.Name, ""), CultureInfo.InvariantCulture);
+        // read-back so one command is enough to verify the theme font / margins (acceptance: no
+        // -Font => font.nameFarEast equals the theme font)
+        double rbSize = Convert.ToDouble(TryGet(() => (object)tr.Font.Size, (object)18.0), CultureInfo.InvariantCulture);
+        if (rbSize <= 0 || rbSize > 500) rbSize = a.Dbl("size", 18);
+        double ml = Convert.ToDouble(TryGet(() => (object)tf.MarginLeft, (object)0.0), CultureInfo.InvariantCulture);
+        double mr = Convert.ToDouble(TryGet(() => (object)tf.MarginRight, (object)0.0), CultureInfo.InvariantCulture);
+        double mt = Convert.ToDouble(TryGet(() => (object)tf.MarginTop, (object)0.0), CultureInfo.InvariantCulture);
+        double mb = Convert.ToDouble(TryGet(() => (object)tf.MarginBottom, (object)0.0), CultureInfo.InvariantCulture);
+        double boxW = Convert.ToDouble(TryGet(() => (object)tb.Width, (object)w), CultureInfo.InvariantCulture);
+        double boxH = Convert.ToDouble(TryGet(() => (object)tb.Height, (object)h), CultureInfo.InvariantCulture);
+        string shown = ShapeText(tb);
+        double need = KNeedHeight(shown, Math.Max(1.0, boxW - ml - mr), Math.Max(1.0, rbSize));
+        bool fits = need <= boxH * 1.02;
+        Dictionary<string, object> rb = new Dictionary<string, object>();
+        rb["name"] = Convert.ToString(TryGet(() => (object)tr.Font.Name, ""), CultureInfo.InvariantCulture);
+        rb["nameFarEast"] = Convert.ToString(TryGet(() => (object)tr.Font.NameFarEast, ""), CultureInfo.InvariantCulture);
+        rb["size"] = Math.Round(rbSize, 1);
+        rb["inherited"] = fontInherited;
+        Dictionary<string, object> mg = new Dictionary<string, object>();
+        mg["l"] = Math.Round(ml, 2); mg["t"] = Math.Round(mt, 2);
+        mg["r"] = Math.Round(mr, 2); mg["b"] = Math.Round(mb, 2);
         return new Dictionary<string, object> {
             { "added", name }, { "slide", a.Int("slide", 0) },
-            { "textAfter", Clip(ShapeText(tb), 90) },
-            { "note", "render the slide to check the box is where you wanted and the text fits" }
+            { "textAfter", Clip(shown, 90) },
+            { "font", rb },
+            { "margins", mg },
+            { "fits", fits },
+            { "needHeight", Math.Round(need, 1) },
+            { "boxHeight", Math.Round(boxH, 1) },
+            { "note", fits
+                ? "render the slide to check placement; the box is reported as fitting by the text-capacity estimate"
+                : "text needs about " + Math.Round(need, 0) + "pt in a " + Math.Round(boxH, 0) + "pt box - enlarge -H, drop -Size or shorten the text" }
         };
     }
 
@@ -2086,20 +2140,213 @@ internal static partial class Program
         catch (Exception) { sw.Failed++; }
     }
 
+    /// <summary>v1.39 (P0-2): resolve the notes body. A page created with the blank layout has no
+    /// notes body placeholder (WPS then throws 0x800A0009 "value out of range" when writing
+    /// Placeholders(2)), so fall back to a textbox named "woc-notes" and create it on demand.
+    /// The named textbox is always preferred, so a second write reuses the box instead of stacking
+    /// new ones.  <paramref name="forceTextbox"/> skips placeholders entirely: the caller uses it
+    /// after a placeholder write failed, to retry on the fallback box.
+    /// Returns null when nothing exists yet; <paramref name="err"/> is set only for a real
+    /// NotesPage access failure, which is what NOTES_UNAVAILABLE reports.</summary>
+    private static dynamic NotesShape(dynamic slide, bool create, bool forceTextbox, out string mode, out string err)
+    {
+        mode = null;
+        err = null;
+        dynamic page = null;
+        try { page = slide.NotesPage; }
+        catch (Exception e) { err = "Slide.NotesPage failed: " + Clean(e.Message); return null; }
+        int count = 0;
+        try { count = (int)page.Shapes.Count; }
+        catch (Exception e) { err = "NotesPage.Shapes.Count failed: " + Clean(e.Message); return null; }
+        dynamic named = null;
+        dynamic body = null;
+        dynamic textish = null;
+        double imgL = 0, imgT = 0, imgW = 0, imgH = 0;
+        double bodyL = 0, bodyT = 0, bodyW = 0, bodyH = 0;
+        for (int k = 1; k <= count; k++)
+        {
+            dynamic sh = null;
+            try { sh = page.Shapes.Item(k); }
+            catch (Exception) { continue; }
+            string nm = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
+            if (string.Equals(nm, "woc-notes", StringComparison.OrdinalIgnoreCase)) named = sh;
+            int ph = PlaceholderTypeOf(sh);
+            if (ph == 2 && body == null)   // ppPlaceholderBody: the canonical notes body
+            {
+                body = sh;
+                bodyL = Convert.ToDouble(TryGet(() => (object)sh.Left, (object)0.0), CultureInfo.InvariantCulture);
+                bodyT = Convert.ToDouble(TryGet(() => (object)sh.Top, (object)0.0), CultureInfo.InvariantCulture);
+                bodyW = Convert.ToDouble(TryGet(() => (object)sh.Width, (object)0.0), CultureInfo.InvariantCulture);
+                bodyH = Convert.ToDouble(TryGet(() => (object)sh.Height, (object)0.0), CultureInfo.InvariantCulture);
+            }
+            bool slideImage = (ph >= 9 && ph <= 11) || ph == 18 || (ph >= 13 && ph <= 16);
+            if (slideImage && ph == 9)   // ppPlaceholderBitmap: place the fallback box below it
+            {
+                imgL = Convert.ToDouble(TryGet(() => (object)sh.Left, (object)0.0), CultureInfo.InvariantCulture);
+                imgT = Convert.ToDouble(TryGet(() => (object)sh.Top, (object)0.0), CultureInfo.InvariantCulture);
+                imgW = Convert.ToDouble(TryGet(() => (object)sh.Width, (object)0.0), CultureInfo.InvariantCulture);
+                imgH = Convert.ToDouble(TryGet(() => (object)sh.Height, (object)0.0), CultureInfo.InvariantCulture);
+            }
+            bool hasTf = false;
+            try { hasTf = (int)sh.HasTextFrame != 0; } catch (Exception) { }
+            if (textish == null && hasTf && !slideImage && ph != 2) textish = sh;
+        }
+        if (named != null) { mode = "textbox"; return named; }
+        if (!forceTextbox)
+        {
+            if (body != null) { mode = "placeholder"; return body; }
+            if (textish != null) { mode = "placeholder"; return textish; }
+        }
+        if (!create) return null;
+
+        // No usable notes body: build the fallback text box.  Coordinates are points on the notes
+        // page - prefer the body placeholder's box (a placeholder that exists but rejects text),
+        // else sit below the slide-image placeholder, else a sane lower-left area.  Then clamp the
+        // box inside the page (a large slide-image placeholder can push it off the bottom edge).
+        double pw2 = 0, ph2 = 0;
+        try { pw2 = Convert.ToDouble(TryGet(() => (object)page.PageSetup.SlideWidth, (object)0.0), CultureInfo.InvariantCulture); } catch (Exception) { }
+        try { ph2 = Convert.ToDouble(TryGet(() => (object)page.PageSetup.SlideHeight, (object)0.0), CultureInfo.InvariantCulture); } catch (Exception) { }
+        double nl = 48, nt = 60, nw = 500, nh = 160;
+        if (bodyW > 100)
+        {
+            nl = bodyL;
+            nt = bodyT;
+            nw = bodyW;
+            nh = bodyH > 80 ? bodyH : 160;
+        }
+        else if (imgH > 0)
+        {
+            nl = imgL > 0 ? imgL : 48;
+            nt = imgT + imgH + 24;
+            nw = imgW > 100 ? imgW : 500;
+            nh = 160;
+        }
+        else if (pw2 > 100 && ph2 > 100)
+        {
+            nl = pw2 * 0.06;
+            nt = ph2 * 0.60;
+            nw = pw2 * 0.88;
+            nh = ph2 * 0.32;
+        }
+        if (pw2 > 100 && ph2 > 100)
+        {
+            if (nh > ph2 - 24) nh = ph2 - 24;
+            if (nl < 12) nl = 12;
+            if (nt < 12) nt = 12;
+            if (nl + nw > pw2 - 12) nw = Math.Max(160, pw2 - 12 - nl);
+            if (nt + nh > ph2 - 12) nt = Math.Max(12, ph2 - 12 - nh);
+        }
+        try
+        {
+            dynamic tb = page.Shapes.AddTextbox(1, (float)nl, (float)nt, (float)nw, (float)nh);
+            try { tb.Name = "woc-notes"; } catch (Exception) { }
+            try { tb.TextFrame.WordWrap = -1; } catch (Exception) { }
+            try
+            {
+                tb.TextFrame.MarginLeft = 0f; tb.TextFrame.MarginRight = 0f;
+                tb.TextFrame.MarginTop = 0f; tb.TextFrame.MarginBottom = 0f;
+            }
+            catch (Exception) { }
+            mode = "textbox";
+            return tb;
+        }
+        catch (Exception e)
+        {
+            err = "NotesPage.Shapes.AddTextbox failed: " + Clean(e.Message);
+            return null;
+        }
+    }
+
+    private static Dictionary<string, object> NotesResult(string mode, string text, bool cleared, bool existed)
+    {
+        Dictionary<string, object> n = new Dictionary<string, object>();
+        n["mode"] = mode;
+        n["text"] = text == null ? "" : text;
+        n["cleared"] = cleared;
+        n["existed"] = existed;
+        return n;
+    }
+
     private static object NotesCmd(Bag a)
     {
         dynamic p = RequirePres(a, true);
-        dynamic slide = SlideAt(p, a.Int("slide", 0));
-        if (a.Flag("clear", false))
+        int slideNo = a.Int("slide", 0);
+        dynamic slide = SlideAt(p, slideNo);
+        bool clear = a.Flag("clear", false);
+        // No -Text/-TextFile and no -Clear: list the current notes (read-only).
+        bool read = !clear && !a.Has("text") && !a.Has("textFile");
+        string mode = null, err = null;
+        dynamic sh = NotesShape(slide, !clear && !read, false, out mode, out err);
+        if (clear)
         {
-            try { slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = ""; }
-            catch (Exception e) { throw new Fail("COM_ERROR", "could not clear notes: " + Clean(e.Message)); }
-            return new Dictionary<string, object> { { "cleared", a.Int("slide", 0) } };
+            if (err != null) throw new Fail("NOTES_UNAVAILABLE", "could not clear notes on slide " + slideNo + ": " + err + " (tried the NotesPage body placeholder and the woc-notes textbox)");
+            if (sh == null)
+                return new Dictionary<string, object> {
+                    { "slide", slideNo }, { "notes", NotesResult("none", "", false, false) },
+                    { "note", "this slide had no notes content: nothing to clear (ok)" }
+                };
+            try { sh.TextFrame.TextRange.Text = ""; }
+            catch (Exception e) { throw new Fail("NOTES_UNAVAILABLE", "found the notes body (" + mode + ") but could not clear it: " + Clean(e.Message)); }
+            return new Dictionary<string, object> {
+                { "slide", slideNo }, { "notes", NotesResult(mode, "", true, true) },
+                { "note", "notes cleared" }
+            };
+        }
+        if (sh == null)
+        {
+            // v1.39: reading notes on a slide that never had any is not an error - report empty.
+            if (read)
+                return new Dictionary<string, object> {
+                    { "slide", slideNo }, { "notes", NotesResult("none", "", false, false) },
+                    { "note", "this slide has no notes content (no NotesPage body placeholder and no woc-notes textbox)" }
+                };
+            // create=true was already requested above, so a null here means the notes page is
+            // unreadable or AddTextbox failed - that is the hard, code-carrying failure.
+            throw new Fail("NOTES_UNAVAILABLE", "could not " + (read ? "read" : "write") + " notes on slide " + slideNo + ": "
+                + (err == null ? "no notes body placeholder and the woc-notes textbox could not be created" : err)
+                + " (tried NotesPage.Shapes placeholders and AddTextbox)");
+        }
+        if (read)
+        {
+            string cur = ShapeText(sh);
+            return new Dictionary<string, object> {
+                { "slide", slideNo }, { "notes", NotesResult(mode, cur, false, true) },
+                { "note", "current notes text (mode: " + mode + ")" }
+            };
         }
         string text = TextFrom(a);
-        try { slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = text; }
-        catch (Exception e) { throw new Fail("COM_ERROR", "could not write notes: " + Clean(e.Message)); }
-        return new Dictionary<string, object> { { "slide", a.Int("slide", 0) }, { "notesAfter", Clip(text, 90) } };
+        string writeErr = null;
+        try { sh.TextFrame.TextRange.Text = text; }
+        catch (Exception e) { writeErr = Clean(e.Message); }
+        if (writeErr != null)
+        {
+            // v1.39 (P0-2): the resolved placeholder exists but refuses text (blank-layout notes
+            // page on WPS: 0x800A0009).  Retry on the woc-notes fallback box, which NotesShape
+            // creates inside the body box when the placeholder exists but is unusable.
+            if (mode == "textbox")
+                throw new Fail("NOTES_UNAVAILABLE", "found the notes textbox (textbox) but could not write it: " + writeErr);
+            string mode2 = null, err2 = null;
+            dynamic box = NotesShape(slide, true, true, out mode2, out err2);
+            if (box == null)
+                throw new Fail("NOTES_UNAVAILABLE", "found the notes body (" + mode + ") but could not write it: " + writeErr
+                    + "; the woc-notes fallback textbox could not be created either: "
+                    + (err2 == null ? "no notes body placeholder on this notes page" : err2)
+                    + " (tried NotesPage.Shapes placeholders and AddTextbox)");
+            try { box.TextFrame.TextRange.Text = text; }
+            catch (Exception e)
+            {
+                throw new Fail("NOTES_UNAVAILABLE", "found the notes body (" + mode + ") but could not write it: " + writeErr
+                    + "; the woc-notes fallback textbox also refused the text: " + Clean(e.Message));
+            }
+            sh = box;
+            mode = mode2;
+        }
+        string after = ShapeText(sh);
+        return new Dictionary<string, object> {
+            { "slide", slideNo }, { "notes", NotesResult(mode, after, false, true) },
+            { "notesAfter", Clip(after, 90) },
+            { "note", "notes stored in the " + mode + "; save the deck with save to keep them" }
+        };
     }
 
     private static object ViewCmd(Bag a)
@@ -2136,6 +2383,14 @@ internal static partial class Program
         int width = a.Int("width", 1100);
         if (overview) return RenderOverview(p, outDir, from, to, width);
         if (to - from + 1 > 4) throw new Fail("BAD_ARGS", "render at most 4 slides per call (got " + (to - from + 1) + "); use -Overview to see many slides at once, or page through with -From/-To");
+        // v1.39 (P1-2): rasterise the clipboard EMF at 2x and downscale with HighQualityBicubic, so
+        // small type on a dark background does not pick up the 1px bright edge of a one-pass GDI
+        // rasterisation.  -NoSupersample (request supersample:false) keeps the one-pass path bit for bit.
+        bool supersample = a.Flag("supersample", true) && !a.Flag("noSupersample", false);
+        int outW = Math.Max(320, Math.Min(2400, width));   // same output width legacy render produced
+        int rasterW = supersample ? Math.Min(4000, outW * 2) : outW;
+        double factor = outW > 0 ? (double)rasterW / outW : 1.0;
+        double smallest = 0;   // smallest font size seen on the rendered slides (0 = unknown/none)
 
         List<object> files = new List<object>();
         // v1.32: Slide.Copy() overwrites the machine-wide clipboard, so the user's content is saved
@@ -2154,12 +2409,21 @@ internal static partial class Program
                         slide.Copy();
                         ClipboardKeeper.Sync();
                         Thread.Sleep(250);
-                        bmp = ClipboardBitmap(width);
+                        double ratio = 0;
+                        Bitmap raw = ClipboardBitmap(rasterW, supersample ? 4000 : 2400, out ratio);
+                        if (raw != null && supersample)
+                        {
+                            int outH = Math.Max(1, (int)Math.Round(outW / ratio));
+                            bmp = DownscaleBitmap(raw, outW, outH);
+                        }
+                        else bmp = raw;
                     }
                     finally { clip.Dispose(); }
                 }
                 if (bmp == null)
                     throw new Fail("COM_ERROR", "could not get slide " + k + " as an image from the clipboard (is WPS showing a dialog?)");
+                double minFont = SmallestFontOnSlide(slide);
+                if (minFont > 0 && (smallest <= 0 || minFont < smallest)) smallest = minFont;
                 string png = Path.Combine(outDir, "slide-" + k.ToString(CultureInfo.InvariantCulture) + ".png");
                 bmp.Save(png, ImageFormat.Png);
                 bmp.Dispose();
@@ -2168,6 +2432,21 @@ internal static partial class Program
         }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["slides"] = files;
+        Dictionary<string, object> ss = new Dictionary<string, object>();
+        ss["enabled"] = supersample;
+        ss["factor"] = Math.Round(factor, 2);
+        ss["rasterWidth"] = rasterW;
+        ss["outputWidth"] = outW;
+        r["supersampled"] = ss;
+        r["width"] = outW;
+        if (smallest > 0)
+        {
+            r["smallestFont"] = Math.Round(smallest, 1);
+            if (smallest < 15)
+                r["artifactHint"] = "small text (" + Math.Round(smallest, 1) + " pt) may show a 1px bright edge / soft halo in this PNG;"
+                    + " if only the small type looks fuzzy while larger text on the same slide is crisp, it is a rasterisation artefact -"
+                    + " do not change colours or text effects because of it; confirm with text/format read-back or re-render at >=20 pt";
+        }
         r["note"] = "PNG files are written by the helper process (plaintext); verify with the rendered image, not by trusting the command";
         return r;
     }
@@ -2248,6 +2527,16 @@ internal static partial class Program
     /// <summary>Bitmap of the slide currently on the clipboard (EMF preferred).</summary>
     private static Bitmap ClipboardBitmap(int targetWidth)
     {
+        double ratio;
+        return ClipboardBitmap(targetWidth, 2400, out ratio);
+    }
+
+    /// <summary>v1.39: as before, but with an explicit raster cap and the source aspect ratio
+    /// reported through <paramref name="ratioOut"/>, so the caller can supersample and then
+    /// downscale to exactly the size the old one-pass render produced.</summary>
+    private static Bitmap ClipboardBitmap(int targetWidth, int maxWidth, out double ratioOut)
+    {
+        ratioOut = 0;
         for (int attempt = 0; attempt < 6; attempt++)
         {
             Bitmap result = null;
@@ -2271,7 +2560,7 @@ internal static partial class Program
                                     using (Metafile emf = new Metafile(own, false))
                                     {
                                         double ratio = emf.Height <= 0 ? 0.5625 : (double)emf.Width / emf.Height;
-                                        int w = Math.Max(320, Math.Min(2400, targetWidth));
+                                        int w = Math.Max(320, Math.Min(maxWidth, targetWidth));
                                         int h = Math.Max(1, (int)Math.Round(w / ratio));
                                         Bitmap bmp = new Bitmap(w, h);
                                         using (Graphics g = Graphics.FromImage(bmp))
@@ -2281,6 +2570,7 @@ internal static partial class Program
                                             g.DrawImage(emf, 0, 0, w, h);
                                         }
                                         result = bmp;
+                                        ratioOut = ratio;
                                     }
                                     DeleteEnhMetaFile(own);
                                 }
@@ -2300,7 +2590,7 @@ internal static partial class Program
                         Image raw = Clipboard.GetImage();
                         if (raw != null)
                         {
-                            int w = Math.Max(320, Math.Min(2400, targetWidth));
+                            int w = Math.Max(320, Math.Min(maxWidth, targetWidth));
                             int h = Math.Max(1, (int)Math.Round((double)w * raw.Height / raw.Width));
                             Bitmap bmp = new Bitmap(w, h);
                             using (Graphics g = Graphics.FromImage(bmp))
@@ -2308,6 +2598,7 @@ internal static partial class Program
                                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                                 g.DrawImage(raw, 0, 0, w, h);
                             }
+                            if (raw.Width > 0) ratioOut = (double)raw.Width / raw.Height;
                             raw.Dispose();
                             result = bmp;
                         }
@@ -2333,11 +2624,336 @@ internal static partial class Program
     [DllImport("gdi32.dll")]
     private static extern bool DeleteEnhMetaFile(IntPtr hemf);
 
+    /// <summary>v1.39: HighQualityBicubic downscale of the supersampled slide raster.  Keeps the
+    /// requested output size: the caller passes the exact width/height the old one-pass render
+    /// produced (w from the EMF aspect ratio), so -Width semantics do not change.</summary>
+    private static Bitmap DownscaleBitmap(Bitmap src, int targetWidth, int targetHeight)
+    {
+        if (src == null) return null;
+        if (targetWidth < 1) targetWidth = 1;
+        if (targetHeight < 1) targetHeight = 1;
+        if (src.Width == targetWidth && src.Height == targetHeight) return src;
+        Bitmap bmp = new Bitmap(targetWidth, targetHeight);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.White);
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            g.DrawImage(src, new Rectangle(0, 0, targetWidth, targetHeight),
+                new Rectangle(0, 0, src.Width, src.Height), GraphicsUnit.Pixel);
+        }
+        src.Dispose();
+        return bmp;
+    }
+
+    /// <summary>v1.39 (P1-2): smallest font size painted on a slide (0 = none / not readable).
+    /// Groups and tables are walked; mixed-size text ranges report a non-positive size and are
+    /// skipped, which is fine because the artifact hint is about the small uniform runs.</summary>
+    private static double SmallestFontOnSlide(dynamic slide)
+    {
+        double min = 0;
+        int sc = 0;
+        try { sc = (int)slide.Shapes.Count; }
+        catch (Exception) { }
+        for (int j = 1; j <= sc; j++)
+        {
+            dynamic sh = null;
+            try { sh = slide.Shapes.Item(j); }
+            catch (Exception) { continue; }
+            string nm = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
+            if (IsTakeoverMark(nm)) continue;
+            double f = SmallestFontOnShape(sh);
+            if (f > 0 && (min <= 0 || f < min)) min = f;
+        }
+        return min;
+    }
+
+    private static double SmallestFontOnShape(dynamic sh)
+    {
+        double min = 0;
+        int type = 0;
+        try { type = (int)sh.Type; }
+        catch (Exception) { }
+        if (type == 6)   // msoGroup
+        {
+            int gc = 0;
+            try { gc = (int)sh.GroupItems.Count; }
+            catch (Exception) { }
+            for (int k = 1; k <= gc; k++)
+            {
+                dynamic child = null;
+                try { child = sh.GroupItems.Item(k); }
+                catch (Exception) { continue; }
+                double f = SmallestFontOnShape(child);
+                if (f > 0 && (min <= 0 || f < min)) min = f;
+            }
+            return min;
+        }
+        if (type == 19)   // msoTable
+        {
+            int rows = 0, cols = 0;
+            try { rows = (int)sh.Table.Rows.Count; }
+            catch (Exception) { }
+            try { cols = (int)sh.Table.Columns.Count; }
+            catch (Exception) { }
+            for (int r = 1; r <= rows; r++)
+            {
+                for (int c = 1; c <= cols; c++)
+                {
+                    double f = 0;
+                    try { f = Convert.ToDouble(sh.Table.Cell(r, c).Shape.TextFrame.TextRange.Font.Size, CultureInfo.InvariantCulture); }
+                    catch (Exception) { }
+                    if (f > 0 && f < 500 && (min <= 0 || f < min)) min = f;
+                }
+            }
+            return min;
+        }
+        try
+        {
+            if ((int)sh.HasTextFrame != 0)
+            {
+                string t = ShapeText(sh);
+                if (t == null || t.Trim().Length == 0) return 0;
+                double size = Convert.ToDouble(sh.TextFrame.TextRange.Font.Size, CultureInfo.InvariantCulture);
+                if (size > 0 && size < 500) return size;
+            }
+        }
+        catch (Exception) { }
+        return 0;
+    }
+
     // ------------------------------------------------------------ theme command
+
+    /// <summary>v1.39 (P0-3): sample what this deck actually paints instead of reporting the
+    /// template defaults.  Fills are area-weighted over the first N slides: very light fills are
+    /// reported as surface, the heaviest dark area becomes primary and the most saturated distinct
+    /// colour becomes accent.  Text colours are weighted by characters, fonts by shape count
+    /// (title-ish shapes split from body).</summary>
+    private static object DetectTheme(dynamic p, int pages)
+    {
+        int n = 0;
+        try { n = (int)p.Slides.Count; }
+        catch (Exception) { }
+        if (pages <= 0) pages = 20;
+        if (n > 0 && pages > n) pages = n;
+        DeckTheme fallback = DeckTheme.Load(p);
+        Dictionary<int, double> fills = new Dictionary<int, double>();
+        Dictionary<int, int> fillCount = new Dictionary<int, int>();
+        Dictionary<int, double> textColours = new Dictionary<int, double>();
+        Dictionary<string, int> titleFonts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, int> bodyFonts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int shapesSeen = 0, fillsSampled = 0;
+        for (int k = 1; k <= pages; k++)
+        {
+            dynamic s = null;
+            try { s = p.Slides.Item(k); }
+            catch (Exception) { continue; }
+            int sc = 0;
+            try { sc = (int)s.Shapes.Count; }
+            catch (Exception) { }
+            for (int j = 1; j <= sc; j++)
+            {
+                dynamic sh = null;
+                try { sh = s.Shapes.Item(j); }
+                catch (Exception) { continue; }
+                string nm = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
+                if (IsTakeoverMark(nm)) continue;
+                shapesSeen++;
+                if (Convert.ToInt32(TryGet(() => (object)sh.Visible, (object)(-1)), CultureInfo.InvariantCulture) == 0) continue;
+                object fillVisible = TryGet(() => (object)sh.Fill.Visible, null);
+                object fillType = TryGet(() => (object)sh.Fill.Type, null);
+                object fillRgb = TryGet(() => (object)sh.Fill.ForeColor.RGB, null);
+                double trans = Convert.ToDouble(TryGet(() => (object)sh.Fill.Transparency, (object)0.0), CultureInfo.InvariantCulture);
+                if (fillVisible != null && fillType != null && fillRgb != null
+                    && Convert.ToInt32(fillVisible, CultureInfo.InvariantCulture) != 0
+                    && Convert.ToInt32(fillType, CultureInfo.InvariantCulture) == 1   // msoFillSolid
+                    && trans < 0.6)
+                {
+                    double bw = Convert.ToDouble(TryGet(() => (object)sh.Width, (object)0.0), CultureInfo.InvariantCulture);
+                    double bh = Convert.ToDouble(TryGet(() => (object)sh.Height, (object)0.0), CultureInfo.InvariantCulture);
+                    if (bw > 1 && bh > 1)
+                    {
+                        int ole = Convert.ToInt32(fillRgb, CultureInfo.InvariantCulture) & 0xFFFFFF;
+                        double area = bw * bh;
+                        if (fills.ContainsKey(ole)) fills[ole] += area; else fills[ole] = area;
+                        if (fillCount.ContainsKey(ole)) fillCount[ole]++; else fillCount[ole] = 1;
+                        fillsSampled++;
+                    }
+                }
+                string txt = ShapeText(sh);
+                if (txt != null && txt.Trim().Length > 0)
+                {
+                    object crgb = TryGet(() => (object)sh.TextFrame.TextRange.Font.Color.RGB, null);
+                    if (crgb != null)
+                    {
+                        int ole = Convert.ToInt32(crgb, CultureInfo.InvariantCulture) & 0xFFFFFF;
+                        double chars = Math.Max(1, txt.Trim().Length);
+                        if (textColours.ContainsKey(ole)) textColours[ole] += chars; else textColours[ole] = chars;
+                    }
+                    string fname = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.NameFarEast, null), CultureInfo.InvariantCulture);
+                    if (fname == null || fname.Trim().Length == 0)
+                        fname = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.Name, ""), CultureInfo.InvariantCulture);
+                    double fsize = Convert.ToDouble(TryGet(() => (object)sh.TextFrame.TextRange.Font.Size, (object)0.0), CultureInfo.InvariantCulture);
+                    if (fname != null && fname.Trim().Length > 0)
+                    {
+                        bool isTitle = IsTitleShape(sh, nm) || fsize >= 26;
+                        Dictionary<string, int> bucket = isTitle ? titleFonts : bodyFonts;
+                        if (bucket.ContainsKey(fname)) bucket[fname]++; else bucket[fname] = 1;
+                    }
+                }
+            }
+        }
+
+        double totalArea = 0;
+        foreach (KeyValuePair<int, double> kv in fills) totalArea += kv.Value;
+        int surfaceOle = -1, primaryOle = -1, accentOle = -1, textOle = -1;
+        double surfaceArea = 0, primaryArea = 0, accentArea = 0;
+        foreach (KeyValuePair<int, double> kv in fills)
+        {
+            if (RelativeLuminance(kv.Key) >= 0.85)
+            {
+                if (kv.Value > surfaceArea) { surfaceOle = kv.Key; surfaceArea = kv.Value; }
+            }
+            else if (kv.Value > primaryArea) { primaryOle = kv.Key; primaryArea = kv.Value; }
+        }
+        double accentSat = -1;
+        if (primaryOle >= 0)
+        {
+            foreach (KeyValuePair<int, double> kv in fills)
+            {
+                if (kv.Key == primaryOle) continue;
+                if (RelativeLuminance(kv.Key) >= 0.85) continue;
+                if (OleDistance(kv.Key, primaryOle) < 60) continue;
+                if (totalArea > 0 && kv.Value / totalArea < 0.005) continue;
+                double sat = OleSaturation(kv.Key);
+                if (sat < 0.20) continue;
+                if (sat > accentSat + 0.001 || (Math.Abs(sat - accentSat) <= 0.001 && kv.Value > accentArea))
+                { accentSat = sat; accentOle = kv.Key; accentArea = kv.Value; }
+            }
+        }
+        if (accentOle < 0)   // no saturated accent: second heaviest dark area
+        {
+            double second = 0;
+            foreach (KeyValuePair<int, double> kv in fills)
+            {
+                if (kv.Key == primaryOle) continue;
+                if (RelativeLuminance(kv.Key) >= 0.85) continue;
+                if (kv.Value > second) { second = kv.Value; accentOle = kv.Key; accentArea = kv.Value; }
+            }
+        }
+        int anyTextOle = -1;
+        double anyTextWeight = 0, textWeight = 0;
+        foreach (KeyValuePair<int, double> kv in textColours)
+        {
+            if (kv.Value > anyTextWeight) { anyTextOle = kv.Key; anyTextWeight = kv.Value; }
+            if (RelativeLuminance(kv.Key) >= 0.85) continue;   // white text is surface-side, not body ink
+            if (kv.Value > textWeight) { textOle = kv.Key; textWeight = kv.Value; }
+        }
+        if (textOle < 0) textOle = anyTextOle;
+
+        Dictionary<string, object> observed = new Dictionary<string, object>();
+        observed["primary"] = DeckTheme.Hex(primaryOle >= 0 ? primaryOle : fallback.Primary);
+        observed["accent"] = DeckTheme.Hex(accentOle >= 0 ? accentOle : fallback.Accent);
+        observed["surface"] = DeckTheme.Hex(surfaceOle >= 0 ? surfaceOle : fallback.Surface);
+        observed["textColor"] = DeckTheme.Hex(textOle >= 0 ? textOle : fallback.Text);
+        observed["primaryShare"] = totalArea > 0 ? Math.Round(primaryArea / totalArea, 3) : 0.0;
+        observed["accentShare"] = totalArea > 0 ? Math.Round(accentArea / totalArea, 3) : 0.0;
+        observed["surfaceShare"] = totalArea > 0 ? Math.Round(surfaceArea / totalArea, 3) : 0.0;
+
+        string titleFont = TopFont(titleFonts);
+        string bodyFont = TopFont(bodyFonts);
+        Dictionary<string, object> fonts = new Dictionary<string, object>();
+        fonts["title"] = titleFont != null ? titleFont : (bodyFont != null ? bodyFont : (fallback.TitleFont != null ? fallback.TitleFont : fallback.Font));
+        fonts["body"] = bodyFont != null ? bodyFont : (titleFont != null ? titleFont : fallback.Font);
+
+        List<KeyValuePair<int, double>> ranked = new List<KeyValuePair<int, double>>(fills);
+        ranked.Sort(delegate(KeyValuePair<int, double> x, KeyValuePair<int, double> y) { return y.Value.CompareTo(x.Value); });
+        List<object> samples = new List<object>();
+        for (int i = 0; i < ranked.Count && i < 8; i++)
+        {
+            int ole = ranked[i].Key;
+            Dictionary<string, object> one = new Dictionary<string, object>();
+            one["hex"] = DeckTheme.Hex(ole);
+            one["area"] = Math.Round(ranked[i].Value, 0);
+            one["count"] = fillCount.ContainsKey(ole) ? fillCount[ole] : 0;
+            one["share"] = totalArea > 0 ? Math.Round(ranked[i].Value / totalArea, 3) : 0.0;
+            one["role"] = ole == primaryOle ? "primary" : (ole == accentOle ? "accent" : (ole == surfaceOle ? "surface" : "other"));
+            samples.Add(one);
+        }
+        List<object> fallbackKeys = new List<object>();
+        if (primaryOle < 0) fallbackKeys.Add("primary");
+        if (accentOle < 0) fallbackKeys.Add("accent");
+        if (surfaceOle < 0) fallbackKeys.Add("surface");
+        if (textOle < 0) fallbackKeys.Add("textColor");
+        Dictionary<string, object> r = new Dictionary<string, object>();
+        r["path"] = ThemePath(p);
+        r["detected"] = true;
+        r["observedAvailable"] = true;
+        r["observed"] = observed;
+        r["fonts"] = fonts;
+        r["samples"] = samples;
+        r["slidesScanned"] = pages;
+        r["shapesScanned"] = shapesSeen;
+        r["fillsSampled"] = fillsSampled;
+        if (pages < n) r["slidesTotal"] = n;
+        if (fallbackKeys.Count > 0) r["fallbackKeys"] = fallbackKeys;
+        r["note"] = "observed colours come from the shapes actually painted (area-weighted over the first "
+            + pages + " slides), not from the theme file; white/very light fills are reported as surface."
+            + " Use these values with theme -Set to make new pages match this deck.";
+        return r;
+    }
+
+    private static bool IsTitleShape(dynamic sh, string name)
+    {
+        int ph = PlaceholderTypeOf(sh);
+        if (ph == 1 || ph == 3) return true;   // ppPlaceholderTitle / ppPlaceholderCenterTitle
+        return IsTitleShapeName(name);
+    }
+
+    private static bool IsTitleShapeName(string name)
+    {
+        if (name == null) return false;
+        string nm = name.Trim().ToLowerInvariant();
+        if (nm == "title" || nm == "sectiontitle" || nm.StartsWith("title")) return true;
+        if (nm.Contains("\u6807\u9898")) return true;   // 标题
+        return false;
+    }
+
+    private static string TopFont(Dictionary<string, int> counts)
+    {
+        string best = null;
+        int bestCount = 0;
+        foreach (KeyValuePair<string, int> kv in counts)
+            if (kv.Value > bestCount) { best = kv.Key; bestCount = kv.Value; }
+        return best;
+    }
+
+    /// <summary>Saturation of an OLE colour (0 grey .. 1 fully saturated).</summary>
+    private static double OleSaturation(int ole)
+    {
+        int r = ole & 0xFF, g = (ole >> 8) & 0xFF, b = (ole >> 16) & 0xFF;
+        int mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b));
+        return mx <= 0 ? 0.0 : (double)(mx - mn) / mx;
+    }
+
+    /// <summary>Euclidean RGB distance between two OLE colours.</summary>
+    private static double OleDistance(int a, int b)
+    {
+        double dr = (a & 0xFF) - (b & 0xFF);
+        double dg = ((a >> 8) & 0xFF) - ((b >> 8) & 0xFF);
+        double db = ((a >> 16) & 0xFF) - ((b >> 16) & 0xFF);
+        return Math.Sqrt(dr * dr + dg * dg + db * db);
+    }
 
     private static object ThemeCmd(Bag a)
     {
         dynamic p = RequirePres(a, true);
+        // v1.39 (P0-3): -Detect samples the colours the deck actually paints (see DetectTheme).
+        // Bound count: the wrapper sends detectPages, raw JSON callers send pages; accept both.
+        if (a.Flag("detect", false))
+            return DetectTheme(p, a.Has("pages") ? a.Int("pages", 20) : a.Int("detectPages", 20));
         string path = ThemePath(p);
         bool reset = a.Flag("reset", false);
         string setPath = a.Str("set", null);
@@ -2375,6 +2991,9 @@ internal static partial class Program
             r["theme"] = t.ToBag();
             r["themeSource"] = src;
             r["applied"] = ApplyThemeAll(p, t);
+            // v1.39: make it explicit that this is the template palette, not the painted one
+            r["observedAvailable"] = false;
+            r["observedHint"] = "this is the theme file/default palette, not what this deck paints - run `theme -Detect` to sample the actual colours";
             return r;
         }
         string source;
@@ -2383,6 +3002,8 @@ internal static partial class Program
             { "path", path },
             { "theme", cur.ToBag() },
             { "themeSource", source },
+            { "observedAvailable", false },
+            { "observedHint", "this is the theme file/default palette, not what this deck paints - run `theme -Detect` to sample the actual colours" },
             { "tags", a.Flag("probe", false) ? ThemeTagWrite(p, "", true) : (object)new Dictionary<string, object> { { "note", "run `theme -Probe` to test whether this deck accepts Presentation.Tags" } } },
             { "note", "theme is per deck; set it with -Set <json>, restyle existing slides with -Apply. Defaults: \u6c34\u5229\u6df1\u84dd #1F4E79 + \u91d1 #C99700 + \u5fae\u8f6f\u96c5\u9ed1" }
         };
@@ -2591,11 +3212,8 @@ internal static partial class Program
                 if (text.Trim().Length > 0) hasText = true;
                 if (type == 13 || type == 11) hasPicture = true;
                 if (name == "title" || name == "sectionTitle") hasTitle = true;
-                try
-                {
-                    if ((int)sh.IsPlaceholder != 0 && (int)sh.PlaceholderFormat.Type == 1) hasTitle = true;
-                }
-                catch (Exception) { }
+                int phKind = PlaceholderTypeOf(sh);
+                if (phKind == 1 || phKind == 3) hasTitle = true;
 
                 // 1) outside the slide frame
                 if (l < -2 || t < -2 || (w > 0 && l + w > W + 2) || (h > 0 && t + h > H + 2))
@@ -2898,9 +3516,13 @@ internal static partial class Program
                 catch (Exception) { continue; }
                 string shName = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
                 if (IsTakeoverMark(shName)) continue;   // never part of the deck baseline
+                // v1.39: record the placeholder type so diff can identify the title page reliably
+                // (0 = plain shape, 1/3 = title/center-title, 2 = body ...)
+                int phType = PlaceholderTypeOf(sh);
                 shapes.Add(new Dictionary<string, object> {
                     { "name", shName },
-                    { "text", ShapeText(sh) }
+                    { "text", ShapeText(sh) },
+                    { "ph", phType }
                 });
             }
             slides.Add(shapes);
@@ -2980,34 +3602,135 @@ internal static partial class Program
         List<object> before = snap.List("slides");
         List<object> now = DeckState(p);
 
+        // v1.39 (P1-3): pages inserted/removed before the changed page used to shift every index
+        // and flood changed[] with false positives.  Detect the index delta first by matching page
+        // keys (title placeholder text, else the first non-empty shape text), then compare pages
+        // through the mapping.  The shift is only accepted when it strictly increases the number of
+        // matching page keys over shift 0, so unrelated edits can never invent a shift.
+        List<string> beforeKeys = new List<string>();
+        List<string> nowKeys = new List<string>();
+        foreach (object sl in before) beforeKeys.Add(SlideKeyOf((List<object>)sl));
+        foreach (object sl in now) nowKeys.Add(SlideKeyOf((List<object>)sl));
+        int shift0Matches = CountPageKeyMatches(beforeKeys, nowKeys, 0);
+        int bestShift = 0, bestMatches = shift0Matches;
+        for (int s = 1; s <= 5; s++)   // small range only (-5..+5); bigger moves are a different deck
+        {
+            int plus = CountPageKeyMatches(beforeKeys, nowKeys, s);
+            if (plus > bestMatches) { bestMatches = plus; bestShift = s; }
+            int minus = CountPageKeyMatches(beforeKeys, nowKeys, -s);
+            if (minus > bestMatches) { bestMatches = minus; bestShift = -s; }
+        }
+        bool shifted = bestMatches > shift0Matches && bestMatches > 0;
+        int indexShift = shifted ? bestShift : 0;
+
         List<object> changed = new List<object>();
         int added = Math.Max(0, now.Count - before.Count);
         int removed = Math.Max(0, before.Count - now.Count);
-        int common = Math.Min(now.Count, before.Count);
-        for (int k = 0; k < common; k++)
+        int compared = 0;
+        for (int i = 0; i < now.Count; i++)
         {
-            Dictionary<string, object> beforeTexts = ShapeTextMap((List<object>)before[k]);
-            Dictionary<string, object> nowTexts = ShapeTextMap((List<object>)now[k]);
+            int j = i - indexShift;
+            if (j < 0 || j >= before.Count) continue;   // page exists on one side only (added/removed)
+            compared++;
+            Dictionary<string, object> beforeTexts = ShapeTextMap((List<object>)before[j]);
+            Dictionary<string, object> nowTexts = ShapeTextMap((List<object>)now[i]);
             foreach (KeyValuePair<string, object> kv in nowTexts)
             {
                 string oldT = beforeTexts.ContainsKey(kv.Key) ? (string)beforeTexts[kv.Key] : null;
                 string newT = (string)kv.Value;
                 if (!string.Equals(oldT, newT, StringComparison.Ordinal))
-                    changed.Add(new Dictionary<string, object> {
-                        { "slide", k + 1 }, { "shape", kv.Key },
+                {
+                    Dictionary<string, object> one = new Dictionary<string, object> {
+                        { "slide", i + 1 }, { "shape", kv.Key },
                         { "before", Clip(oldT, 80) }, { "after", Clip(newT, 80) }
-                    });
+                    };
+                    if (indexShift != 0) one["slideBefore"] = j + 1;
+                    changed.Add(one);
+                }
             }
         }
+        int pairCount = Math.Min(before.Count, now.Count);
+        bool suspectShift = indexShift != 0 && (pairCount == 0 || bestMatches * 2 < pairCount);
+        Dictionary<string, object> summary = new Dictionary<string, object> {
+            { "slidesBefore", before.Count }, { "slidesNow", now.Count },
+            { "slidesAdded", added }, { "slidesRemoved", removed }, { "textChanges", changed.Count },
+            { "indexShift", indexShift }, { "suspectShift", suspectShift },
+            { "pagesCompared", compared }
+        };
+        if (shifted) summary["pageKeysMatched"] = bestMatches;
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["since"] = path;
-        r["summary"] = new Dictionary<string, object> {
-            { "slidesBefore", before.Count }, { "slidesNow", now.Count },
-            { "slidesAdded", added }, { "slidesRemoved", removed }, { "textChanges", changed.Count }
-        };
+        r["summary"] = summary;
         r["changed"] = changed;
-        r["note"] = "text-level diff: human edits and agent edits both count; added/removed slides change numbering, re-read the deck";
+        r["indexShift"] = indexShift;
+        r["suspectShift"] = suspectShift;
+        r["note"] = indexShift != 0
+            ? "text-level diff aligned with indexShift " + indexShift + ": pages inserted/removed before a changed page no longer leak into changed[]; slide numbers below are the CURRENT numbering (slideBefore is the snapshot numbering)"
+            : "text-level diff: human edits and agent edits both count; if slides were inserted/removed the page numbers move - check summary.indexShift before trusting per-page before/after";
         return r;
+    }
+
+    /// <summary>Page identity for diff alignment: title placeholder text when present, else the
+    /// first non-empty text shape.  Whitespace is collapsed and the key clipped so re-wrapped
+    /// titles still match; older snapshots have no "ph" key and fall back to shape names.</summary>
+    private static string SlideKeyOf(List<object> slideShapes)
+    {
+        string title = null, first = null;
+        foreach (object o in slideShapes)
+        {
+            Dictionary<string, object> sh = (Dictionary<string, object>)o;
+            string text = Convert.ToString(sh["text"], CultureInfo.InvariantCulture);
+            string key = NormalizePageKey(text);
+            if (key.Length == 0) continue;
+            int ph = 0;
+            if (sh.ContainsKey("ph"))
+            {
+                try { ph = Convert.ToInt32(sh["ph"], CultureInfo.InvariantCulture); }
+                catch (Exception) { ph = 0; }
+            }
+            string name = Convert.ToString(sh["name"], CultureInfo.InvariantCulture);
+            if (title == null && (ph == 1 || ph == 3 || IsTitleShapeName(name))) title = key;
+            if (first == null) first = key;
+        }
+        if (title != null) return title;
+        return first != null ? first : "";
+    }
+
+    private static string NormalizePageKey(string text)
+    {
+        if (text == null) return "";
+        StringBuilder sb = new StringBuilder(text.Length);
+        bool pendingSpace = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c)) { if (sb.Length > 0) pendingSpace = true; continue; }
+            if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
+            sb.Append(c);
+        }
+        string s = sb.ToString().Trim();
+        return s.Length > 80 ? s.Substring(0, 80) : s;
+    }
+
+    private static bool PageKeyEquals(string a, string b)
+    {
+        if (a == null || b == null) return false;
+        if (a.Length == 0 || b.Length == 0) return a.Length == b.Length;   // two blank pages "match", a blank vs text does not
+        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Number of aligned page keys that match for a candidate index shift: now page i
+    /// maps to before page i - shift.</summary>
+    private static int CountPageKeyMatches(List<string> beforeKeys, List<string> nowKeys, int shift)
+    {
+        int matches = 0;
+        for (int i = 0; i < nowKeys.Count; i++)
+        {
+            int j = i - shift;
+            if (j < 0 || j >= beforeKeys.Count) continue;
+            if (PageKeyEquals(beforeKeys[j], nowKeys[i])) matches++;
+        }
+        return matches;
     }
 
     private static Dictionary<string, object> ShapeTextMap(List<object> slideShapes)

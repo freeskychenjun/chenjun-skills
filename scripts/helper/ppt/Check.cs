@@ -94,6 +94,12 @@ internal static partial class Program
         RuleThresholds th = ProfileThresholds(profile, a.Str("config", null), out suppress);
         HashSet<string> only = ParseRuleList(a.Str("rules", null));
         int minSeverity = ParseSeverity(a.Str("minSeverity", null), SevInfo);
+        // Decorative bleed: a big filled shape with no text and no picture is page furniture, so
+        // running off the page is a design choice, not a delivery defect.  -Strict turns it back
+        // into a blocker; -IgnoreDecor false does the same (the inverse switch).
+        bool strict = a.Flag("strict", false);
+        bool ignoreDecor = a.Flag("ignoreDecor", true);
+        bool decorLenient = ignoreDecor && !strict;
 
         List<SlideProbe> deck = new List<SlideProbe>();
         for (int k = 1; k <= slideCount; k++)
@@ -111,8 +117,22 @@ internal static partial class Program
             bool isCover = slide.No == 1;
             foreach (ShapeProbe sh in slide.Shapes)
             {
-                Add(issues, slide, sh, "outframe", SevBlocker, only, minSeverity,
-                    OutOfFrameDetail(sh, slideW, slideH), "move it back inside the page (align/zorder, or drag)");
+                string outDetail = OutOfFrameDetail(sh, slideW, slideH);
+                if (outDetail != null && decorLenient && IsDecorative(sh, slideW, slideH))
+                {
+                    // a bleed shape is allowed to run off the page: report it as info so the
+                    // design intent stays visible, but never as a blocker
+                    Add(issues, slide, sh, "decor-outframe", SevInfo, only, minSeverity,
+                        outDetail + " - decorative fill: no text, no picture, covers "
+                        + R(sh.W * sh.H / Math.Max(slideW * slideH, 1) * 100) + "% of the slide, so a bleed is intended;"
+                        + " pass -Strict (or ignoreDecor:false) to treat it as a blocker",
+                        "keep the bleed on purpose, or move it back inside the page");
+                }
+                else
+                {
+                    Add(issues, slide, sh, "outframe", SevBlocker, only, minSeverity,
+                        outDetail, "move it back inside the page (align/zorder, or drag)");
+                }
                 Add(issues, slide, sh, "overflow", SevBlocker, only, minSeverity,
                     OverflowDetail(sh, th), "make the box taller, drop a size, or cut words");
                 Add(issues, slide, sh, "placeholder", SevBlocker, only, minSeverity,
@@ -181,6 +201,10 @@ internal static partial class Program
         r["profile"] = profile;
         r["slides"] = slideCount;
         r["rules"] = new List<object>(new List<string>(only).ToArray());
+        // decorative bleeds are demoted to info by default; echo the switches so a caller (and
+        // the regression tests) can see which mode produced this verdict
+        r["strict"] = strict;
+        r["ignoreDecor"] = ignoreDecor;
         r["summary"] = summary;
         r["fonts"] = FontInventory(deck);
         r["limits"] = new List<object>(new object[] { FontLimitNote });
@@ -275,6 +299,19 @@ internal static partial class Program
         if (edge == null) return null;
         return "shape runs " + R(over) + "pt past the " + edge + " edge ("
              + R(sh.L) + "," + R(sh.T) + " " + R(sh.W) + "x" + R(sh.H) + ")";
+    }
+
+    /// <summary>A decorative bleed shape: no text, no picture, but a fill, and more than 15% of
+    /// the slide area.  Bands, blobs and colour blocks behind the content are meant to run off
+    /// the page in a bleed design, so an out-of-frame one is not a delivery blocker.</summary>
+    private static bool IsDecorative(ShapeProbe sh, double slideW, double slideH)
+    {
+        if (sh.IsPicture) return false;
+        if (sh.Text.Trim().Length > 0) return false;
+        if (!sh.HasFill) return false;
+        double area = slideW * slideH;
+        if (area <= 0) return false;
+        return sh.W * sh.H > area * 0.15;
     }
 
     private static readonly string[] PlaceholderHints = new string[]
@@ -476,9 +513,10 @@ internal static partial class Program
         sp.Text = ShapeText(sh);
         sp.IsPicture = (sp.Type == 13 || sp.Type == 11);
 
-        bool isPlaceholder = false;
-        try { isPlaceholder = (int)sh.IsPlaceholder != 0; } catch (Exception) { }
-        if (isPlaceholder) sp.PhType = Convert.ToInt32(TryGet(() => (object)sh.PlaceholderFormat.Type, (object)0), CultureInfo.InvariantCulture);
+        // WPS 12.1 cannot answer Shape.IsPlaceholder (v1.39): use PlaceholderTypeOf, which reports
+        // the placeholder type directly and 0 for plain shapes.
+        sp.PhType = PlaceholderTypeOf(sh);
+        bool isPlaceholder = sp.PhType != 0;
         // A title is either a real title/centre-title placeholder or a shape this skill's
         // presets named "title"/"sectionTitle" (hand-built decks often use plain boxes).
         sp.IsTitle = (isPlaceholder && (sp.PhType == 1 || sp.PhType == 3))
@@ -594,7 +632,7 @@ internal static partial class Program
     private static HashSet<string> ParseRuleList(string spec)
     {
         HashSet<string> want = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string[] all = new string[] { "outframe", "overflow", "placeholder", "fontsize",
+        string[] all = new string[] { "outframe", "decor-outframe", "overflow", "placeholder", "fontsize",
                                       "contrast", "image-small", "empty", "density", "pagenum", "title" };
         if (spec == null || spec.Trim().Length == 0)
         {

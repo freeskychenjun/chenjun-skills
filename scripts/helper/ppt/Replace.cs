@@ -463,11 +463,8 @@ internal static partial class Program
     /// Slide.HeadersFooters; touching them twice would fight the footer scope.</summary>
     private static bool IsHeaderFooterPlaceholder(dynamic sh)
     {
-        bool isPlaceholder = false;
-        try { isPlaceholder = (int)sh.IsPlaceholder != 0; } catch (Exception) { return false; }
-        if (!isPlaceholder) return false;
-        int phType = 0;
-        try { phType = Convert.ToInt32(TryGet(() => (object)sh.PlaceholderFormat.Type, 0), CultureInfo.InvariantCulture); } catch (Exception) { }
+        int phType = PlaceholderTypeOf(sh);   // v1.39: Shape.IsPlaceholder is unusable on WPS 12.1
+        if (phType == 0) return false;
         return phType == 13 || phType == 14 || phType == 15 || phType == 16;
     }
 
