@@ -24,6 +24,8 @@
 
 **`font` 不再改几何 + 三条文档补齐（v1.43）**：`ppt font -Font X` 整稿换字体只换字形，换前换后 `Left/Top/Width/Height` 完全一致（旧版 WPS 会把框收缩到文字高度：330pt 正文框变 85.6pt、60pt 封面标题变 36.3pt，得重建框）；中文稿请给**中文字体**（`-Font Arial` 对中文会回落宋体）；`slide -At N` 的 N 就是新页页码（`-At 3` = 插到第 3 位），插页**不会**自动重排手摆页码，后移页要自己 `text -Items` 批量 +1；`restore` 是**文本级**回滚（几何/新增形状与页都不还原）。第三轮复测 R7/R8/R9 = 20 / 36 / 15 步（中位 20 步 / 3.0 min），R8 主要耗时即在"`font` 压扁几何 → 重建框"。
 
+**文档收口（v1.44）**：`reference/ppt-presets.md` 开头指路——它只讲 `slide -Preset` 的版式数据契约，自由摆版面（插图/文本框/色条/`batch`）看 `reference/ppt-json.md`；补记字体真实边界：`text`/`text -Items` 保留的是**形状级**快照，原 run 缺 `<a:ea>` 或段内混排时中文仍按 WPS 回落显示（补一条 `format -Font 宋体` 钉住），且 `format -Font Arial` 对纯中文 run 是**静默 no-op**。第四轮复测（v1.43）R10/R11/R12 = 21 / 13 / 13 步，中位 **13 步 / 3.8 min**（基线 41.5 步 / 10.8 min）。
+
 **想验证"卡死是不是标记造成的"（v1.37）**：设 `WOC_HINT_OFF=1` 或建空文件 `%LOCALAPPDATA%\wps-office-cooperate\hint-off.txt`，三端就**只在文档内容区读写，完全不碰 WPS 的窗口标题/状态栏/可见性**（连自愈也停），读写命令照常可用；去掉即恢复。再设 `WOC_TRACE=1`（或 `trace-on.txt`）可把每次"写窗口/撤标记/自愈"记进 `trace-<app>.log`（毫秒时间戳）。实测对照：**零 helper 进程时双击打开 xlsx 也会让 `wps.exe` 崩在 `kprometheus.dll_unloaded`**（WPS 自身打开交接缺陷）；带标记关闭/撤标记实测 30–687 ms、0 崩溃——所以"关闭慢/重开空白"更可能来自 WPS 自身 + 脏文档关闭被晾住造成的僵尸窗口（`workbooks:[]` 但窗口还显示文件名 ⇒ 结束 `wps.exe` 重开）。
 
 v1.0 由 `wps-word-cooperate`（v0.8）与 `wps-excel-cooperate`（v0.6）于 2026-10-25 合并而成。原 Word 版曾托管在合集 [my-doc-skills](https://github.com/freeskychenjun/my-doc-skills)，合并后该目录已移除，此处为唯一维护位置。

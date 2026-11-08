@@ -1,19 +1,18 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.43
+version: 1.44
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.43（2026-11-08）**：**`font` 不再改几何，三处踩坑写进文档**——`ppt font -Font X` 现在只换字形，不再把文本框收缩到文字高度；同时把第三轮复测里 agent 真实踩到的三条（`-At` 语义、插页后的静态页码、`restore` 只是文本级）写进速查表。
+**版本 v1.44（2026-11-09）**：**纯文档收口**——第四轮复测（v1.43，中位 **13 步 / 3.8 min**，基线 41.5 步）暴露的两处路标缺口补上，命令行为无变化。
 
-- **① `font` 保住几何**：旧版整稿换字体会让 WPS 按 `AutoSize` 收缩每个文本框（实测 330pt 的正文框变 85.6pt、60pt 的封面标题变 36.3pt，得手动重建框才能恢复）；v1.43 起换字体前后固定 Left/Top/Width/Height，`read` 回读几何与换之前一致。
-- **② 中文文本要给中文字体**：`font -Font Arial` 对中文只会回落成宋体（回读与目检都对不上）——中文稿请用 `宋体`/`微软雅黑`。
-- **③ `slide -At N` 的 N 就是新页页码**（`-At 3` = 插到第 3 位，即原第 2 页之后；不写则追加）。插页不会自动重排手摆页码：后移的页要自己 `text -Items` 批量 +1。
-- **④ `restore` 是文本级回滚**：只退文字，几何/字号/新增形状与页都不还原（别用它撤销插页或换字体）。
+- **两个 reference 的路标**：`ppt-presets.md` 只讲 `-Preset` 版式数据契约，自由摆版面（插图/文本框/色条/`batch`）要去 `ppt-json.md`——上一轮有一次因为先打开 presets 找不到 image 用法，多花 4 步 grep + 续读。
+- **字体"保不住"的真实边界**：`text`/`text -Items` 保留的是**形状级**快照；原 run 只有 `<a:latin>` 没有 `<a:ea>`（python-pptx 稿常见）或段内混排多字体时，中文仍按 WPS 回落规则显示——要钉住中文字形补一条 `format -Font 宋体`。另记 `format -Font Arial` 对纯中文 run 是**静默 no-op**（不报错）。
+- 工程结论（写进 `docs/feedback/…audit-pilot.md` §14–§15）：四版迭代后中位 **41.5 → 13 步 / 10.8 → 3.8 min**，读源码 0 步；继续"减步数"的收益已到递减点，之后按真实用户卡点做小修。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
@@ -28,6 +27,7 @@ version: 1.43
 
 > **阅读导航（先看这一条：本文件一次很可能读不完）**：本文件约 170 KB / 1015 行，**read 工具单次上限通常只有 50 KB 或 2000 行**，一次读往往到 Word 章末尾就断了。
 > - 三章位置（按标题定位最稳；行号为 2026-11-08 时点）：`# Word：…` :117 起、`# Excel：…` :297 起、`# PPT：…` :526 起。**Excel 章**依次是「Excel 命令速查 → Excel 侧已知限制 → 画散点 / 关系曲线 → write / format 的 items 格式 → 典型工作流」；**PPT 章的 v1.39–v1.41 新增小节**（v1.39：textbox / notes / theme -Detect / render / diff / check 装饰出血；v1.40：**PPT JSON 速查卡 / 环境硬规矩 / 验收收敛**；v1.41：速查卡的「`\n` 真段落 / `textAfter` 别判多行 / `text -Items` 原子性 / 字体三件套」三条必记）集中在速查表之后、`PPT 验收闭环` 之前——要用 `batch` / `text -Items` / `format` / `slide -Items` 时**先看 JSON 速查卡那一节**，完整 JSON 在 [reference/ppt-json.md](reference/ppt-json.md)。
+> - **两个 reference 别拿错**：[reference/ppt-presets.md](reference/ppt-presets.md) 只讲 `slide -Preset <档位>` 的**版式数据契约**；要**自由摆版面**（插图 / 文本框 / 色条 / 形状 / `batch` 一轮做完）看 [reference/ppt-json.md](reference/ppt-json.md)。
 > - **被截断时按工具结果里的 `Use offset=N to continue` 接着读**（只读了 Word 章就停的话，续读一次基本能覆盖整个 Excel 章）；**不要**改用 `grep` / `sed` 翻 `scripts\helper\*.cs` 猜参数——命令参数、限制和坑位都在本文件里。确实缺能力，按下方「skill 没覆盖时：合法逃生通道」反馈。
 
 ## 铁律（三个 app 通用，一条都不能省）

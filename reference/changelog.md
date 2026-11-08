@@ -4,6 +4,12 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.44（2026-11-09）**：**纯文档收口**（命令行为与 v1.43 相同）——补两处路标 + 一条字体真实边界，均来自第四轮复测 R10/R11/R12。
+
+- **两个 reference 的路标**：[ppt-presets.md](ppt-presets.md) 开头加"找错文件了？"——它只讲 `slide -Preset` 的版式数据契约，自由摆版面（插图/文本框/色条/形状/`batch`）看 [ppt-json.md](ppt-json.md)；`SKILL.md` 阅读导航同步加一行。触发：R10 先读 presets 找不到 image 用法，多花 4 步（grep + 两段续读）。
+- **字体"保不住"的真实边界**：`text`/`text -Items` 保留的是**形状级**字体快照，原 run 缺 `<a:ea>`（python-pptx 稿常见）或段内混排多字体时，中文仍按 WPS 回落规则显示 ⇒ 要钉住就得补一条 `format -Font 宋体` 再用 `read` 的 `fontFarEast` 复核。另记 `format -Font Arial` 对纯中文 run 是**静默 no-op**（不报错、readBack 显示原字体）。
+- **第四轮复测数字**（写进 `docs/feedback/2026-11-08-ppt-simple-task-audit-pilot.md` §14–§15）：v1.43 部署版 R10/R11/R12 = 21 / 13 / 13 步，中位 **13 步 / 3.8 min**（基线 v1.39 41.5 步 / 10.8 min，−69% / −65%）；R11 从上一轮同类 36 步回落，证明 v1.43 的 `font` 几何修复生效。
+
 **版本 v1.43（2026-11-08）**：**`font` 不再改几何 + 三处「文档没说清」补齐**——`ppt font -Font X` 只换字形、不收缩文本框；`-At` 语义、插页后的静态页码、`restore` 的文本级边界写进速查表。
 
 - **修 BUG：`font` 整稿换字体不再改几何**：WPS 在重写 run 字体时会按 `TextFrame.AutoSize` 收缩框（实测正文 330pt → 85.6pt、封面标题 60pt → 36.3pt，R8 复测被迫重建两个文本框）。v1.43 起 `FontDeep` 在写 `Font.Name`/`NameFarEast` 前后 `PinFrame`/`RestoreFrame`，换字体前后 `Left/Top/Width/Height` 完全一致；真机实测 60/30/40/330/20 五个框换 `宋体` 后全部不变。

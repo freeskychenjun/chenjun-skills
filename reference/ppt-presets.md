@@ -3,6 +3,8 @@
 > 本文件 2026-11-04 从 `SKILL.md` 下沉（v1.34）：主文档只留「有哪些档位 + 怎么调用 + 一句话坑」，每档的字段契约、示例 JSON、返回值与限制看这里。
 > 实现：`scripts/helper/ppt/Kinds.cs`（8 档成品版式）、`scripts/helper/ppt/Canvas.cs`（`canvas`/`grid`/形状图表）、`WppHelper.cs`（`slide -Action reuse`）。
 > 实测坑（WPS 侧行为差异）见 [ppt-quirks.md](ppt-quirks.md)；主题 token 与 `theme` 命令见 `SKILL.md` 的 PPT 速查表。
+>
+> **找错文件了？** 这里只讲 `slide -Preset` 的**版式数据契约**。要摆自由版面（插图 / 文本框 / 形状 / 色条）、用 `batch` 一次做完一轮改动，看 [ppt-json.md](ppt-json.md)（JSON 速查卡，`image` / `textbox` / `shape` / `text -Items` / `format` / `batch` 的完整示例都在那里）。
 
 ---
 

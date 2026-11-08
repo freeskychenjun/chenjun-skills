@@ -197,6 +197,8 @@ woc.ps1 ppt text -Doc "D:\稿\汇报.pptx" -Items text-items.json
 
 **v1.42 起写文字不会重置字体**：`text -Items`（以及单条 `text`）只换文字内容——形状原有的**字体、字号、加粗、字色全部保留**。旧版会被 WPS 重置成宋体，改完还得补一条 `format` 才对齐；现在一条命令收工，改完用 `read` 的 `font`/`textColor`/`bold` 复核（见 §10）。
 
+⚠️ **保留的是"形状级"快照**（`Font.Name` / `NameFarEast` / `Size` / `Bold` / `Color`）。两种情况下中文仍会"看起来没保住"：① 原 run 只有 `<a:latin>` 没有 `<a:ea>`（python-pptx 等工具造的稿很常见）——WPS 对中文按回落规则渲染，`read` 会看到 `fontLatin` 有值而 `fontFarEast` 缺失；② 同一段里混排了多种字体——只能还原形状级的合并值。**要保证中文字形，动手后补一条 `format -Font 宋体`（或 `font -Font 宋体` 整稿）再 `read` 复核 `fontFarEast`。**
+
 > 状态：**v1.42 实测通过**（写文字保留原字体；pass1 全校验 → pass2 才写，失败按序回滚）。
 
 ---
