@@ -1,21 +1,19 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.41
+version: 1.42
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.41（2026-11-08）**：**PPT 几何与段落两个长期 BUG 收口**——写文字不再压扁文本框、`\n` 变成真段落。复测同一批「简单任务」：中位 **22 步 / 6.2 min**（v1.39 基线 41.5 步 / 10.6 min，**−47% / −42%**），读 helper 源码 **0 步**（原中位 5.5 步）。真机 `run_v141` 40/40、`run_v140` 59/59、`run_v139` 35/35 全过。
+**版本 v1.42（2026-11-08）**：**PPT 验收与套图再收口**——一次 `read` 看全配色/加粗，写文字不再把原有字体重置成宋体，`image` 可按框裁切或等比缩放。第二轮复测 R4/R5/R6（照片页 15 步、套主题 14 步、改文案 10 步，基线中位 41.5 步）继续靠命令本身减步。
 
-- **① 几何不再被压扁**：`textbox` / `text -Items` / `shape -Action add -Text` / `replace` / `format` 在写文字或改字体前先关掉 WPS 的「按文字缩放文本框」（`TextFrame.AutoSize=0`），写完把 `Left/Top/Width/Height` 原样回写 ⇒ `-H 48` 回读就是 48，`format` 后原 330 pt 的框仍是 330 pt（`format` 返回 `readBack.h`）。
-- **② `\n` 是真段落**：`textbox -Text "a\nb\nc"` 写出 3 个段落（`read` 回读 3 行、`needHeight` 按 3 行算），`text -Items` 的 `"text":"a\nb"` 同样两段。⚠️ 各命令返回的 `textAfter` 仍是被 Clip 的**单行摘要**（换行显示成空格），要证明多行以 `read` 的 `text` 为准。
-- **③ `text -Items` 全有或全无 + 错误可定位**：任一条形状名不对则整批不落盘，错误形如 `item 2 of 2 (slide 5): no shape named "NoSuchShape 9" on that slide; read the slide to see shape names - no item was changed`（`BAD_ARGS`）。
-- **④ `read` 字体三件套**：每个有文字的形状给 `font`（中文字面，取不到才回落西文，**不再返回空串**）、`fontFarEast`、`fontLatin`；`format` 的 `readBack` 也加了 `fontFarEast` 与 `h`。
-- **⑤ 参数坑**：`-Bold $true` 会 `BAD_ARGS`（PS 5.1 把 `True` 当位置参数）——开关要么只写 `-Bold`，要么走 JSON `"bold":true`。
-- **验收**：`tests\ppt\run_v141.ps1` 40/40 PASS；`run_v140` 59/59、`run_v139` 35/35、`run_check` 全过。
+- **① `read` 新增 `textColor` / `bold`**：每个有文字的形状给字色（`#RRGGBB`，取不到为 `null`）与加粗（`true`/`false`，混合 run 为 `null`；混排字色取首个 run）⇒ **验"配色/加粗改没改对"一次 `read` 就够**，不用再 `render` 看图。
+- **② `text` / `text -Items` 保留原有字体**：写文字前先记下该形状的字体/字号/加粗/字色，写完原样恢复（旧版会被 WPS 重置成宋体，还得补一条 `format` 才对齐）⇒ 改文案一条命令收工，改完看 `read` 的 `font`/`textColor`/`bold` 复核。
+- **③ `image -Fit cover|contain`**：配 `-W`/`-H`（至少给一个）——`cover` 先把源图按框比例居中裁好再插（满幅不拉伸：1728×985 的原图进 480×540 不再变形），`contain` 等比缩进框内居中（返回的是缩放后实际尺寸）；结果多一个 `fit` 字段，传其它值报 `BAD_ARGS`。
+- **④ `woc.ps1` 的 BAD_ARGS 信封更好读**：参数绑定失败时消息不再被控制台折行截成半句（被切开的词会粘回去）、并去掉 `powershell.exe : <路径>.ps1 :` 前缀；`argv` 照旧原样回显，看它就知道哪个参数被拆坏了。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
@@ -28,8 +26,8 @@ version: 1.41
 > - **调用错误的两种形态（v1.34；v1.39 起 `woc.ps1` 对形态①也兜底）**：① 命令名/参数名打错（ValidateSet 拒绝、未知参数、逗号列表被拆）时 PowerShell 在脚本正文之前就失败：**stdout 为空**、stderr 是宿主文本（含 `ParameterArgumentValidationError` / `Cannot validate argument` / `positional parameter` / `ParameterBinding`）、退出码 1；走 `woc.ps1` 时 v1.39 起会**额外补一条 `{"ok":false,"error":{"code":"BAD_ARGS","message":…,"argv":[…]}}`**（`argv` 回显真实到达的每个参数），但走 `woc.cmd` 或直接调 `*.ps1` 仍只有 stderr。**判据**：stdout 空 + 非 0 退出码 ⇒ 先怀疑参数绑定（看 `argv` 里逗号列表是否被拆成多个位置参数），改命令/参数，别当文档问题查。② 其余错误一律是 stdout 的 JSON 信封：`ok:false` + 退出码 2（`check*` 门禁为 3）。
 > 环境：Windows + WPS；首次调用会用系统自带 `csc.exe` 编译 helper（约 1 秒，之后按源码哈希缓存，不再编译）。
 
-> **阅读导航（先看这一条：本文件一次很可能读不完）**：本文件约 170 KB / 1018 行，**read 工具单次上限通常只有 50 KB 或 2000 行**，一次读往往到 Word 章末尾就断了。
-> - 三章位置（按标题定位最稳；行号为 2026-11-08 时点）：`# Word：…` :119 起、`# Excel：…` :299 起、`# PPT：…` :528 起。**Excel 章**依次是「Excel 命令速查 → Excel 侧已知限制 → 画散点 / 关系曲线 → write / format 的 items 格式 → 典型工作流」；**PPT 章的 v1.39–v1.41 新增小节**（v1.39：textbox / notes / theme -Detect / render / diff / check 装饰出血；v1.40：**PPT JSON 速查卡 / 环境硬规矩 / 验收收敛**；v1.41：速查卡的「`\n` 真段落 / `textAfter` 别判多行 / `text -Items` 原子性 / 字体三件套」三条必记）集中在速查表之后、`PPT 验收闭环` 之前——要用 `batch` / `text -Items` / `format` / `slide -Items` 时**先看 JSON 速查卡那一节**，完整 JSON 在 [reference/ppt-json.md](reference/ppt-json.md)。
+> **阅读导航（先看这一条：本文件一次很可能读不完）**：本文件约 170 KB / 1015 行，**read 工具单次上限通常只有 50 KB 或 2000 行**，一次读往往到 Word 章末尾就断了。
+> - 三章位置（按标题定位最稳；行号为 2026-11-08 时点）：`# Word：…` :117 起、`# Excel：…` :297 起、`# PPT：…` :526 起。**Excel 章**依次是「Excel 命令速查 → Excel 侧已知限制 → 画散点 / 关系曲线 → write / format 的 items 格式 → 典型工作流」；**PPT 章的 v1.39–v1.41 新增小节**（v1.39：textbox / notes / theme -Detect / render / diff / check 装饰出血；v1.40：**PPT JSON 速查卡 / 环境硬规矩 / 验收收敛**；v1.41：速查卡的「`\n` 真段落 / `textAfter` 别判多行 / `text -Items` 原子性 / 字体三件套」三条必记）集中在速查表之后、`PPT 验收闭环` 之前——要用 `batch` / `text -Items` / `format` / `slide -Items` 时**先看 JSON 速查卡那一节**，完整 JSON 在 [reference/ppt-json.md](reference/ppt-json.md)。
 > - **被截断时按工具结果里的 `Use offset=N to continue` 接着读**（只读了 Word 章就停的话，续读一次基本能覆盖整个 Excel 章）；**不要**改用 `grep` / `sed` 翻 `scripts\helper\*.cs` 猜参数——命令参数、限制和坑位都在本文件里。确实缺能力，按下方「skill 没覆盖时：合法逃生通道」反馈。
 
 ## 铁律（三个 app 通用，一条都不能省）
@@ -559,16 +557,16 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `doctor` | — | 自检：ProgID 安装/在跑、wpp 进程数、开着的演示文稿 |
 | `status` | — | 实例与文稿清单（name / path / saved / readOnly / slides / active） |
 | `open` | `-Doc <路径> [-Show] [-ReadOnly] [-NoHint]` | 已开则复用；未开则打开；**路径不存在则新建空稿并保存到该路径**；返回 slides 与 slideSize。接管标记：`open` 只打窗口标题，**每页的页面标记由 `hint` 贴** |
-| `read` | `-Doc [-From 1] [-Count 30]` | 逐页：layout + 形状清单（编号/名称/类型/占位符/l/t/w/h/文字前 160 字/**`fill`/`font`/`fontFarEast`/`fontLatin`/`size`**）+ 备注；>30 页自动分页（**验配色/字体就靠这几个字段，一次 read 就够，别解包/扫像素**；`size` 混排时取首 run 字号；字体三件套 v1.41） |
+| `read` | `-Doc [-From 1] [-Count 30]` | 逐页：layout + 形状清单（编号/名称/类型/占位符/l/t/w/h/文字前 160 字/**`fill`/`font`/`fontFarEast`/`fontLatin`/`size`/`textColor`/`bold`**）+ 备注；>30 页自动分页（**验配色/字体/加粗就靠这几个字段，一次 read 就够，别解包/扫像素**；`size` 混排时取首 run 字号；`textColor` 取不到为 `null`、`bold` 混合 run 为 `null`；字体三件套 v1.41、`textColor`/`bold` v1.42） |
 | `search` | `-Doc -Text <词> [-Max 50] [-Case]` | 跨页找文字：返回 页号/形状名/片段 |
 | `replace` | `-Doc -Find <词> [-Replace <新词>] [-Scope all\|slides\|groups\|tables\|notes\|footer\|master] [-Slides "1-5,8"] [-Regex] [-Case] [-Max 500] [-DryRun]`；**批量：`-Items <json>`** | **全稿查找替换**（Word 侧 `revise`、Excel 侧 `write` 的对等能力）：扫**正文 / 组合内部 / 表格单元格 / 备注页 / 页眉页脚**；**母版默认不动**，要改必须显式 `-Scope master`（一改波及全稿）。默认**忽略大小写**（`-Case` 区分）、`-Regex` 支持 `$1`；**每处写入前用 `Characters()` 回读校验**，不符进 `skipped` 绝不盲写；返回逐处 `before→after`+`context`，并自动存 `prereplace` 快照，`restore -Since prereplace` 一键盘回滚。`-Replace` 省略 = 删除匹配 |
 | `selection` | `-Doc` | 用户当前所在页与选中的形状名（需窗口开着） |
 | `slide` | `-Action add [-Preset <档位>] [-Title ...] [-Items <json>] [-Fit contain\|cover] [-L -T -W -H] [-At N]`；`-Action reuse -From <源页> [-At N] -Items <json>`；`-Action dup\|move\|delete -Index N [-At\|-To M]` | **预设版式建页**（几何随文稿尺寸自适应；预设文本框已命名 title/subtitle/number/body/left/right，后续 `-Shape` 直达）。**v1.31 新增 8 种成品版式**（`cards`/`stats`/`timeline`/`process`/`compare`/`summary`/`gallery`/`split`，数据走 `-Items <json>`，中文走 JSON 文件；标题可放 `-Title` 或 JSON 里的 `title`）：统一带标题、色杠、页脚与**普通文本框页码**（不用 WPS 页码占位符——那玩意儿每页显示 "1"），返回 `{preset,shapes[],overflowWarnings[],fontSizeDrops[]}`，**`overflowWarnings` 非空就改数据或换档位**。**v1.32 再补**：`canvas`（自由版面，给坐标 + `edges` 用 `AddConnector` 真连到形状边）、`grid`（结构化版面，按 `rows`/`span` 排，**不用给坐标**）、`-Action reuse`（复制页后按形状名换字换图，页码自动改成「新页号 / 总页数」）。**每档 `-Items` 字段契约、示例 JSON、item 类型与限制 → [reference/ppt-presets.md](reference/ppt-presets.md)**；旧的 `title\|section\|bullets\|two\|end` 仍可用。**不带 `-Preset` = 空白页**（`ppLayoutBlank`，旧常量版式 12）：要"整页自由摆"就一条命令开页，别手搓 textbox×6；要"半页图半页字"也别手搓，用 `-Preset split`/`gallery` |
 | `split` | `-Doc -Chunks "1-20,21-45,46-80" -Out <目录> [-Prefix 名字] [-DryRun]` | **拆分册**：每个区间存成一个独立文稿（`<前缀>-part01.pptx`…），**源稿不动**。区间必须从 1 起连续覆盖全稿——**有空隙直接报错**（静默丢页比报错更贵）。新稿的页尺寸先按源稿设好再粘贴，否则整册被缩放 |
 | `merge` | `-Doc <目标稿> -Sources "a.pptx,b.pptx"` 或 `-Items <json: {"sources":[…]}>` `[-After N] [-DryRun]` | **合并多稿**：把来源稿的页依次插到目标稿 `-After N` 之后（默认追加到末尾），插完关掉来源稿。**每页保留它原来的版式**；要全篇统一外观再跑 `theme -Apply`，交付前跑 `check`。返回 `from/to` 页码范围，撤销就删这段再保存 |
-| `text` | 单条：`-Slide N [-Shape 名\|-ShapeIdx n] (-Text \| -TextFile) [-Expect 原文开头]`；**批量：`-Items <json>`** | 改形状文字；`expect` 锚校验不符则**整批一条不改**（`ANCHOR_MISSING`）；默认解析到标题占位符，否则第一个有字形状——**强烈建议显式 -Shape**；每条返回 before/textAfter，**立刻比对** |
+| `text` | 单条：`-Slide N [-Shape 名\|-ShapeIdx n] (-Text \| -TextFile) [-Expect 原文开头]`；**批量：`-Items <json>`** | 改形状文字；**v1.42 起只换文字、不动格式**——原有字体/字号/加粗/字色全部保留（旧版会被 WPS 重置成宋体，还要补一条 `format`）；`expect` 锚校验不符则**整批一条不改**（`ANCHOR_MISSING`）；默认解析到标题占位符，否则第一个有字形状——**强烈建议显式 -Shape**；每条返回 before/textAfter，**立刻比对** |
 | `textbox` | `-Slide N (-Text\|-TextFile) [-Name 名] [-L -T -W -H pt]` + 格式项 | 加文本框（`-Name` 命名，后续定位用；中文字体/字号/对齐一起给）。**v1.39**：不给 `-Font` 继承该稿主题字体（不再落 WPS 宋体）；内边距默认 0，`-Margin <pt>` 改（`-1` = WPS 默认）；返回 `font/margins/fits/needHeight/boxHeight`，**`fits:false` 就加 `-H`、减 `-Size` 或缩文字** |
-| `image` | `-Slide N -Path <图片> [-L -T] [-W/-H pt]` | 插图（缺省居中）；返回最终尺寸；图占页宽 <20% 时提醒字母可能太小。**路径含中文也行**：内部先拷到 ASCII 临时目录再插（`AddPicture` 不认非 ASCII 路径） |
+| `image` | `-Slide N -Path <图片> [-L -T] [-W/-H pt] [-Fit cover\|contain]` | 插图（缺省居中）；返回最终尺寸；**v1.42 `-Fit`**（配 `-W`/`-H`，至少给一个）：`cover`=先按目标框比例居中裁源图再插（满幅、不拉伸：1728×985 进 480×540 不再变形）、`contain`=等比缩到框内居中（返回缩放后的实际尺寸），结果多一个 `fit` 字段；传其它值报 `BAD_ARGS`。图占页宽 <20% 时提醒字母可能太小。**路径含中文也行**：内部先拷到 ASCII 临时目录再插（`AddPicture` 不认非 ASCII 路径） |
 | `picture` | `-Action list [-Slides "1-5"]`；`-Action replace -New <图> [-Match "name:X"\|"size:56x57"\|"pos:0,0" \| -Ids "12,3"] [-Slides] [-DryRun] [-FitInside] [-KeepCrop]` | **全稿换 logo / 换效果图**：`list` 先看清有哪些图（页/形状/路径/几何/是否链接/是否在组合里），`replace` 按 `-Match` 或 `-Ids` 选中后**沿用原几何**换图（先插新图→还原位置尺寸→再删旧图），并**默认清掉旧裁剪**（新图通常不该继承旧图的裁切）。`-FitInside` 改成"等比缩进原框内"、`-KeepCrop` 保留旧裁剪。链接图走 `LinkFormat` 直接换源、几何不动。⚠️ **组合内的图只列不换**：子形状坐标是组合局部坐标，COM 拿不到 chOff/chExt，硬换会把 logo 丢到别处——这类会进 `skipped` 并说明原因 |
 | `comment` | `-Action add -Slide N [-Shape 名] (-Text\|-TextFile) [-Author AI]`；**批量：`-Items <json>`**；`-Action list`；`-Action delete -Slide N (-Index n \| -All)` | **PPT 批注**（与 Word 侧对齐）：锚到形状时自动在正文前加 `@形状名：`。⚠️ WPS 会自己摆批注钉位置（传 100,100 读回 5,5），**所以锚点信息必须写在文字里**，判据就是 `list` 里能读到 `@形状名`。批量中途失败**整批回滚**（`rolled back N`） |
 | `export` | `-Format pdf\|png\|jpg\|md [-Slides "1-5,8"] [-Out <路径或目录>] [-Width 1600] [-Quality 88]` | **交付导出**：`pdf` 走 `SaveCopyAs(...,32)`（真 PDF，且**不改打开中文稿的身份**）；`png/jpg` 走剪贴板→helper 写盘（**明文**，页范围生效）；`md` 直接出大纲（等于 `outline`）。⚠️ **本机 PDF 落盘是密文**，返回里 `encrypted:true` 会明确提示，发人前先解密 |
@@ -956,7 +954,7 @@ ppt diff -Doc 稿.pptx -Since pre
 
 1. **`check -Doc`** —— 主判据，看 `summary.blocker:0`（门禁加 `-MinSeverity blocker -ExitCode`）；`major`/`minor` 逐条判断是不是真问题（人工老稿误报多），别按条数硬修。
 2. **`render` 恰好 1 轮** —— 二选一：`-Overview -Out <目录>`（每 6 页拼一张）通看一遍，或只渲改动到的 ≤4 页（`-From N -To M`）。**不要逐页来回渲、不要为一个怀疑反复放大取证**（小字发虚先看 `artifactHint`/`smallestFont`：只有小字有亮边/重影 = 栅格化伪影，别据此改字色/字效）。
-3. **验配色/字体不靠 `render`** —— 一次 `read` 看 shapes 的 `fill`/`font`/`fontFarEast`/`size`，比看图准；改完字体想看框有没有被压扁，看 `format` 返回的 `readBack.h`（v1.41 起写文字不再改几何）。
+3. **验配色/字体/加粗不靠 `render`** —— 一次 `read` 看 shapes 的 `fill`/`font`/`fontFarEast`/`size`/`textColor`/`bold`，比看图准；改完字体想看框有没有被压扁，看 `format` 返回的 `readBack.h`（v1.41 起写文字不再改几何）；`text`/`text -Items` 改完文案，`font` 不变也由这一次 `read` 同时证明（v1.42）。
 4. 修（`text` / `align` / `table` / `theme -Apply` / `format`）→ `save`。**修完不必再整轮 render**：再 `check` 一次 blocker 为 0 即可；只有改动跨多页时才补渲那几页（仍算同一轮）。
 5. **`diff -Since <快照>` 只在要证明改动范围时用**；**「关掉重开再渲染比对像素」只在怀疑没落盘时做**（`save` 返回了 `saved` 路径就说明已落盘，正常交付不需要）。
 

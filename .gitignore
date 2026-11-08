@@ -5,6 +5,7 @@ tests/ppt/out-check/
 tests/ppt/out-v139/
 tests/ppt/out-v140/
 tests/ppt/out-v141/
+tests/ppt/out-v142/
 tests/ppt/out.stale-*/
 __pycache__/
 *.tmp/

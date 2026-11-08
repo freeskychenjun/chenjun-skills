@@ -314,6 +314,8 @@ switch ($Command) {
         if ($T -ge 0) { $request['t'] = $T }
         if ($W -gt 0) { $request['w'] = $W }
         if ($H -gt 0) { $request['h'] = $H }
+        # v1.42: -Fit cover|contain fills the box without stretching (cover pre-crops the source)
+        if ($Fit) { $request['fit'] = $Fit.ToLowerInvariant() }
     }
     'split' {
         # split into volumes: each chunk becomes its own deck, the source deck is left untouched

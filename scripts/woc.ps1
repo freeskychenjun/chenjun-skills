@@ -99,15 +99,23 @@ if ($errText) {
             if ($lines[$i] -match 'cannot be found|Missing an argument|Cannot validate|Ambiguous parameter|positional parameter|ParameterBinding') { $hit = $i; break }
         }
         if ($hit -ge 0) {
-            # The host wraps long error text; glue the continuation lines back until the call-site
-            # ("At ...") or a "+ CategoryInfo" style line starts.
+            # v1.42: the console wraps a long binding error mid-word, so the matching line can start
+            # in the middle of "A parameter ...". When it starts lowercase, glue it to the line above
+            # without a space (that reconstructs "A p" + "arameter name 'Saved'").
             $msg = $lines[$hit]
+            if ($hit -gt 0 -and $msg -cmatch '^[a-z]') { $msg = $lines[$hit - 1] + $msg }
             $j = $hit + 1
             while ($j -lt $lines.Count -and $j -le ($hit + 3)) {
                 if ($lines[$j] -match '^At ' -or $lines[$j].StartsWith('+')) { break }
-                $msg = $msg + ' ' + $lines[$j]
+                # Console wrapping cuts words in half: when both sides of the break are lowercase
+                # letters the pieces belong to one word ("na" + "me"), so glue them without a space.
+                if ($msg -cmatch '[a-z]$' -and $lines[$j] -cmatch '^[a-z]') { $msg = $msg + $lines[$j] }
+                else { $msg = $msg + ' ' + $lines[$j] }
                 $j++
             }
+            # Drop the host chrome in front of the sentence: "powershell.exe : <path>.ps1 : A ...".
+            $msg = $msg -replace '^powershell(\.exe)? : ', ''
+            $msg = $msg -replace '^[A-Za-z]:\\[^:]*\.ps1 : ', ''
         } else {
             $msg = ($lines | Select-Object -Last 3) -join ' | '
         }

@@ -4,6 +4,15 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.42（2026-11-08）**：**PPT 验收与套图再收口**——一次 `read` 看全配色/加粗、写文字不再把原有字体重置成宋体、`image` 可按框裁切或等比缩放，外加 `woc.ps1` 的 BAD_ARGS 信封可读性（参数绑定失败不再被折行截成半句）。
+
+- **`read` 新增 `textColor` / `bold`**：每个有文字的形状多给 `textColor`（`#RRGGBB`，取不到为 `null`；混排取首个 run 的字色，与 `size` 同口径）与 `bold`（`true`/`false`，**混合 run 为 `null`**）。⇒ 验「配色/加粗有没有改对」一次 `read` 就够，不用再 `render` + 看图。
+- **`text` / `text -Items` 写文字保留原有字体**：写前记下该形状的字体/字号/加粗/字色，写完原样恢复（旧版会被 WPS 重置成宋体，必须再补一条 `format` 才对齐——R5 复测就因此多花了一条命令）。单条 `text` 与 `-Items` 走同一条路径，改完看 `read` 的 `font`/`textColor`/`bold` 复核。
+- **`image` 新增 `-Fit cover|contain`**：配 `-W`/`-H`（至少给一个，缺的按源图比例补）。`cover` 先按目标框比例**居中裁源图**再插——满幅、不拉伸，1728×985 的照片进 480×540 不再变形；`contain` 等比缩进框内居中、不裁内容，返回的 `size` 是缩放后的实际尺寸。结果多一个 `fit` 字段（只在给了 `-Fit` 时出现），传其它值报 `BAD_ARGS: image -Fit must be cover or contain`。
+- **`woc.ps1` 的 BAD_ARGS 信封更好读**：子进程参数绑定失败时，消息不再被控制台折行截成半句（被折行切开的词会重新粘好），并去掉 `powershell.exe : <路径>.ps1 :` 前缀；`argv` 数组照旧原样回显，看它就能定位是哪个参数被拆坏了（例如逗号列表被展开成多个位置参数）。
+- **触发来源**：第二轮复测 R4/R5/R6（照片页 15 步、套主题 14 步、改文案 10 步，对比基线 41.5 步中位）。
+- **文档同步**：`SKILL.md` 的 `version`/「当前版本」改 v1.42，PPT 速查表 `read`/`text`/`image` 三行与「PPT 验收闭环」第 3 步同步；[reference/ppt-json.md](ppt-json.md) §2 补 `-Fit` 用法、§5 补"写文字不会重置字体"、§10/§12 补 `textColor`/`bold`；`README.md` 能力清单加一行。
+
 **版本 v1.41（2026-11-08）**：**PPT 几何与段落两个长期 BUG 收口**——写文字不再压扁文本框、`\n` 变成真段落，`text -Items` 的失败也能定位到条目。复测同一批「简单任务」：中位 **22 步 / 6.2 min**（v1.39 基线 41.5 步 / 10.6 min，**−47% / −42%**），读 helper 源码 **0 次**（原中位 5.5 次、单次可达 14 步）。真机回归 `tests\ppt\run_v141.ps1` **40/40 PASS**（新增 40 条断言），`run_v140` 59/59、`run_v139` 35/35、`run_check` 全过。
 
 - **修 BUG：写文字不再压扁文本框几何**：`textbox`、`text -Items`、`shape -Action add -Text`、`replace`、`format` 在写文字/改字体前先关掉 WPS 的「按文字缩放文本框」（`TextFrame.AutoSize=0`），写完把 `Left/Top/Width/Height` 原样回写。实测 `textbox -H 48` 回读 **48**（旧 31.5）；`format` 一个 330 pt 的框改完仍是 **330 pt**（旧塌成 85.6），`format` 返回的 `readBack` 新增 `h`。

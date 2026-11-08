@@ -856,6 +856,14 @@ internal static partial class Program
             d["fontLatin"] = latin;
             double fs = Convert.ToDouble(TryGet(() => (object)sh.TextFrame.TextRange.Font.Size, (object)0.0), CultureInfo.InvariantCulture);
             d["size"] = fs > 0 && fs < 4000 ? (object)Math.Round(fs, 1) : null;
+            // v1.42: the text colour, so "did my recolour land?" is answered by one read instead of
+            // a render look. A mixed-range shape reports the first run (like size does).
+            object textRgb = TryGet(() => (object)sh.TextFrame.TextRange.Font.Color.RGB, null);
+            d["textColor"] = textRgb == null ? null : DeckTheme.Hex(Convert.ToInt32(textRgb, CultureInfo.InvariantCulture));
+            int bold = -2;   // msoTriStateMixed: the shape's runs disagree
+            try { bold = Convert.ToInt32(sh.TextFrame.TextRange.Font.Bold, CultureInfo.InvariantCulture); }
+            catch (Exception) { bold = -2; }
+            d["bold"] = bold == -1 ? true : (bold == 0 ? false : (object)null);
         }
         return d;
     }
@@ -1783,7 +1791,9 @@ internal static partial class Program
             for (int k = 0; k < shapePlan.Count; k++)
             {
                 object[] geo = PinFrame((object)shapePlan[k]);   // v1.41: a text write must not resize the box
+                object[] fontState = SnapshotFont((object)shapePlan[k]);   // v1.42: nor reset its typeface
                 shapePlan[k].TextFrame.TextRange.Text = newTexts[k];
+                RestoreFont((object)shapePlan[k], fontState);
                 RestoreFrame((object)shapePlan[k], geo);
                 done++;
             }
@@ -1850,6 +1860,44 @@ internal static partial class Program
             if (geo[1] != null) sh.Top = geo[1];
             if (geo[2] != null) sh.Width = geo[2];
             if (geo[3] != null) sh.Height = geo[3];
+        }
+        catch (Exception) { }
+    }
+
+    /// <summary>v1.42: writing TextRange.Text makes WPS re-apply the slide default font (SimSun), so a
+    /// title that had been styled lost its typeface and the caller needed a second format command to
+    /// put it back. Snapshot the run font first, restore it after the write - the same idea as
+    /// PinFrame/ RestoreFrame, but for type instead of geometry.</summary>
+    private static object[] SnapshotFont(dynamic sh)
+    {
+        object[] f = new object[5];
+        try
+        {
+            dynamic ft = sh.TextFrame.TextRange.Font;
+            f[0] = TryGet(() => (object)ft.Name, null);
+            f[1] = TryGet(() => (object)ft.NameFarEast, null);
+            f[2] = TryGet(() => (object)ft.Size, null);
+            f[3] = TryGet(() => (object)ft.Bold, null);
+            f[4] = TryGet(() => (object)ft.Color.RGB, null);
+        }
+        catch (Exception) { }
+        return f;
+    }
+
+    private static void RestoreFont(dynamic sh, object[] f)
+    {
+        if (f == null) return;
+        try
+        {
+            dynamic ft = sh.TextFrame.TextRange.Font;
+            string n = f[0] == null ? "" : Convert.ToString(f[0], CultureInfo.InvariantCulture);
+            string ea = f[1] == null ? "" : Convert.ToString(f[1], CultureInfo.InvariantCulture);
+            if (n.Length > 0) ft.Name = n;
+            if (ea.Length > 0) ft.NameFarEast = ea;
+            if (f[2] != null && Convert.ToDouble(f[2], CultureInfo.InvariantCulture) > 0) ft.Size = f[2];
+            // -1 = msoTrue, 0 = msoFalse, -2 = mixed: only restore a decided value.
+            if (f[3] != null && Convert.ToInt32(f[3], CultureInfo.InvariantCulture) >= -1) ft.Bold = f[3];
+            if (f[4] != null) ft.Color.RGB = f[4];
         }
         catch (Exception) { }
     }
@@ -1943,13 +1991,48 @@ internal static partial class Program
         double W = Convert.ToDouble(TryGet(() => (object)p.PageSetup.SlideWidth, (object)960.0), CultureInfo.InvariantCulture);
         double H = Convert.ToDouble(TryGet(() => (object)p.PageSetup.SlideHeight, (object)540.0), CultureInfo.InvariantCulture);
         double w = a.Dbl("w", 0), h = a.Dbl("h", 0);
-        object wArg = w > 0 ? (object)(float)w : Type.Missing;
-        object hArg = h > 0 ? (object)(float)h : Type.Missing;
         double l = a.Dbl("l", -1), t = a.Dbl("t", -1);
         if (l < 0 && w > 0) l = (W - w) / 2;   // default: centered
         if (t < 0 && h > 0) t = (H - h) / 2;
         if (l < 0) l = W * 0.1;
         if (t < 0) t = H * 0.1;
+        // v1.42: -Fit cover|contain. Without it a picture is squeezed into whatever -W/-H says
+        // (a 1728x985 photo asked to fill 480x540 came out visibly stretched), so callers had to
+        // pre-crop the file with an external tool first. cover pre-crops here, contain letterboxes.
+        string fit = a.Str("fit", null);
+        string fitMode = null;
+        if (fit != null && fit.Trim().Length > 0)
+        {
+            fitMode = fit.Trim().ToLowerInvariant();
+            if (fitMode != "cover" && fitMode != "contain")
+                throw new Fail("BAD_ARGS", "image -Fit must be cover or contain (got \"" + fit + "\")");
+            if (w <= 0 && h <= 0) throw new Fail("BAD_ARGS", "image -Fit needs -W and/or -H to know the target box");
+            double srcW, srcH;
+            try
+            {
+                using (Image probe = Image.FromFile(path)) { srcW = probe.Width; srcH = probe.Height; }
+            }
+            catch (Exception e) { throw new Fail("BAD_ARGS", "cannot read the picture size of " + path + ": " + Clean(e.Message)); }
+            if (srcW <= 0 || srcH <= 0) throw new Fail("BAD_ARGS", "the picture reports a zero size: " + path);
+            if (w <= 0) w = h * srcW / srcH;
+            if (h <= 0) h = w * srcH / srcW;
+            if (fitMode == "cover")
+            {
+                // crop the source to the box aspect, then the box- sized insert has no stretch left
+                path = PreCropToAspect(path, w / Math.Max(h, 1), 0.5, 0.5);
+            }
+            else
+            {
+                double scale = Math.Min(w / srcW, h / srcH);
+                double nw = srcW * scale, nh = srcH * scale;
+                l = l + (w - nw) / 2;
+                t = t + (h - nh) / 2;
+                w = nw;
+                h = nh;
+            }
+        }
+        object wArg = w > 0 ? (object)(float)w : Type.Missing;
+        object hArg = h > 0 ? (object)(float)h : Type.Missing;
         // AddPicture refuses a non-ASCII path (this machine's work folder alone contains
         // Chinese: 0x800C0005 / "Illegal characters in path"), so insert through an ASCII copy.
         string insertPath = AsciiTempCopy(path);
@@ -1964,6 +2047,7 @@ internal static partial class Program
         r["added"] = name;
         r["slide"] = a.Int("slide", 0);
         r["size"] = new Dictionary<string, object> { { "w", Math.Round(fw, 1) }, { "h", Math.Round(fh, 1) } };
+        if (fitMode != null) r["fit"] = fitMode;
         if (fw < W * 0.2) r["note"] = "picture occupies less than 20% of the slide width - check with render whether its lettering is still readable";
         return r;
     }
