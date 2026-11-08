@@ -1,19 +1,19 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.42
+version: 1.43
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.42（2026-11-08）**：**PPT 验收与套图再收口**——一次 `read` 看全配色/加粗，写文字不再把原有字体重置成宋体，`image` 可按框裁切或等比缩放。第二轮复测 R4/R5/R6（照片页 15 步、套主题 14 步、改文案 10 步，基线中位 41.5 步）继续靠命令本身减步。
+**版本 v1.43（2026-11-08）**：**`font` 不再改几何，三处踩坑写进文档**——`ppt font -Font X` 现在只换字形，不再把文本框收缩到文字高度；同时把第三轮复测里 agent 真实踩到的三条（`-At` 语义、插页后的静态页码、`restore` 只是文本级）写进速查表。
 
-- **① `read` 新增 `textColor` / `bold`**：每个有文字的形状给字色（`#RRGGBB`，取不到为 `null`）与加粗（`true`/`false`，混合 run 为 `null`；混排字色取首个 run）⇒ **验"配色/加粗改没改对"一次 `read` 就够**，不用再 `render` 看图。
-- **② `text` / `text -Items` 保留原有字体**：写文字前先记下该形状的字体/字号/加粗/字色，写完原样恢复（旧版会被 WPS 重置成宋体，还得补一条 `format` 才对齐）⇒ 改文案一条命令收工，改完看 `read` 的 `font`/`textColor`/`bold` 复核。
-- **③ `image -Fit cover|contain`**：配 `-W`/`-H`（至少给一个）——`cover` 先把源图按框比例居中裁好再插（满幅不拉伸：1728×985 的原图进 480×540 不再变形），`contain` 等比缩进框内居中（返回的是缩放后实际尺寸）；结果多一个 `fit` 字段，传其它值报 `BAD_ARGS`。
-- **④ `woc.ps1` 的 BAD_ARGS 信封更好读**：参数绑定失败时消息不再被控制台折行截成半句（被切开的词会粘回去）、并去掉 `powershell.exe : <路径>.ps1 :` 前缀；`argv` 照旧原样回显，看它就知道哪个参数被拆坏了。
+- **① `font` 保住几何**：旧版整稿换字体会让 WPS 按 `AutoSize` 收缩每个文本框（实测 330pt 的正文框变 85.6pt、60pt 的封面标题变 36.3pt，得手动重建框才能恢复）；v1.43 起换字体前后固定 Left/Top/Width/Height，`read` 回读几何与换之前一致。
+- **② 中文文本要给中文字体**：`font -Font Arial` 对中文只会回落成宋体（回读与目检都对不上）——中文稿请用 `宋体`/`微软雅黑`。
+- **③ `slide -At N` 的 N 就是新页页码**（`-At 3` = 插到第 3 位，即原第 2 页之后；不写则追加）。插页不会自动重排手摆页码：后移的页要自己 `text -Items` 批量 +1。
+- **④ `restore` 是文本级回滚**：只退文字，几何/字号/新增形状与页都不还原（别用它撤销插页或换字体）。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
@@ -561,7 +561,7 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `search` | `-Doc -Text <词> [-Max 50] [-Case]` | 跨页找文字：返回 页号/形状名/片段 |
 | `replace` | `-Doc -Find <词> [-Replace <新词>] [-Scope all\|slides\|groups\|tables\|notes\|footer\|master] [-Slides "1-5,8"] [-Regex] [-Case] [-Max 500] [-DryRun]`；**批量：`-Items <json>`** | **全稿查找替换**（Word 侧 `revise`、Excel 侧 `write` 的对等能力）：扫**正文 / 组合内部 / 表格单元格 / 备注页 / 页眉页脚**；**母版默认不动**，要改必须显式 `-Scope master`（一改波及全稿）。默认**忽略大小写**（`-Case` 区分）、`-Regex` 支持 `$1`；**每处写入前用 `Characters()` 回读校验**，不符进 `skipped` 绝不盲写；返回逐处 `before→after`+`context`，并自动存 `prereplace` 快照，`restore -Since prereplace` 一键盘回滚。`-Replace` 省略 = 删除匹配 |
 | `selection` | `-Doc` | 用户当前所在页与选中的形状名（需窗口开着） |
-| `slide` | `-Action add [-Preset <档位>] [-Title ...] [-Items <json>] [-Fit contain\|cover] [-L -T -W -H] [-At N]`；`-Action reuse -From <源页> [-At N] -Items <json>`；`-Action dup\|move\|delete -Index N [-At\|-To M]` | **预设版式建页**（几何随文稿尺寸自适应；预设文本框已命名 title/subtitle/number/body/left/right，后续 `-Shape` 直达）。**v1.31 新增 8 种成品版式**（`cards`/`stats`/`timeline`/`process`/`compare`/`summary`/`gallery`/`split`，数据走 `-Items <json>`，中文走 JSON 文件；标题可放 `-Title` 或 JSON 里的 `title`）：统一带标题、色杠、页脚与**普通文本框页码**（不用 WPS 页码占位符——那玩意儿每页显示 "1"），返回 `{preset,shapes[],overflowWarnings[],fontSizeDrops[]}`，**`overflowWarnings` 非空就改数据或换档位**。**v1.32 再补**：`canvas`（自由版面，给坐标 + `edges` 用 `AddConnector` 真连到形状边）、`grid`（结构化版面，按 `rows`/`span` 排，**不用给坐标**）、`-Action reuse`（复制页后按形状名换字换图，页码自动改成「新页号 / 总页数」）。**每档 `-Items` 字段契约、示例 JSON、item 类型与限制 → [reference/ppt-presets.md](reference/ppt-presets.md)**；旧的 `title\|section\|bullets\|two\|end` 仍可用。**不带 `-Preset` = 空白页**（`ppLayoutBlank`，旧常量版式 12）：要"整页自由摆"就一条命令开页，别手搓 textbox×6；要"半页图半页字"也别手搓，用 `-Preset split`/`gallery` |
+| `slide` | `-Action add [-Preset <档位>] [-Title ...] [-Items <json>] [-Fit contain\|cover] [-L -T -W -H] [-At N]`；`-Action reuse -From <源页> [-At N] -Items <json>`；`-Action dup\|move\|delete -Index N [-At\|-To M]` | **预设版式建页**（几何随文稿尺寸自适应；预设文本框已命名 title/subtitle/number/body/left/right，后续 `-Shape` 直达）。**v1.31 新增 8 种成品版式**（`cards`/`stats`/`timeline`/`process`/`compare`/`summary`/`gallery`/`split`，数据走 `-Items <json>`，中文走 JSON 文件；标题可放 `-Title` 或 JSON 里的 `title`）：统一带标题、色杠、页脚与**普通文本框页码**（不用 WPS 页码占位符——那玩意儿每页显示 "1"），返回 `{preset,shapes[],overflowWarnings[],fontSizeDrops[]}`，**`overflowWarnings` 非空就改数据或换档位**。**v1.32 再补**：`canvas`（自由版面，给坐标 + `edges` 用 `AddConnector` 真连到形状边）、`grid`（结构化版面，按 `rows`/`span` 排，**不用给坐标**）、`-Action reuse`（复制页后按形状名换字换图，页码自动改成「新页号 / 总页数」）。**每档 `-Items` 字段契约、示例 JSON、item 类型与限制 → [reference/ppt-presets.md](reference/ppt-presets.md)**；旧的 `title\|section\|bullets\|two\|end` 仍可用。**不带 `-Preset` = 空白页**（`ppLayoutBlank`，旧常量版式 12）：要"整页自由摆"就一条命令开页，别手搓 textbox×6；要"半页图半页字"也别手搓，用 `-Preset split`/`gallery`。**`-At N` 的 N 就是新页页码**（`-At 3` = 插到第 3 位，即原第 2 页之后；不写则追加到末尾）。⚠️ 插页/挪页**不会**自动重排稿里手摆的页码文本框——后移的页要自己 `text -Items` 批量 +1（`-Preset`/`-Action dup` 建的新页只写"它自己"的页码，其余页不动） |
 | `split` | `-Doc -Chunks "1-20,21-45,46-80" -Out <目录> [-Prefix 名字] [-DryRun]` | **拆分册**：每个区间存成一个独立文稿（`<前缀>-part01.pptx`…），**源稿不动**。区间必须从 1 起连续覆盖全稿——**有空隙直接报错**（静默丢页比报错更贵）。新稿的页尺寸先按源稿设好再粘贴，否则整册被缩放 |
 | `merge` | `-Doc <目标稿> -Sources "a.pptx,b.pptx"` 或 `-Items <json: {"sources":[…]}>` `[-After N] [-DryRun]` | **合并多稿**：把来源稿的页依次插到目标稿 `-After N` 之后（默认追加到末尾），插完关掉来源稿。**每页保留它原来的版式**；要全篇统一外观再跑 `theme -Apply`，交付前跑 `check`。返回 `from/to` 页码范围，撤销就删这段再保存 |
 | `text` | 单条：`-Slide N [-Shape 名\|-ShapeIdx n] (-Text \| -TextFile) [-Expect 原文开头]`；**批量：`-Items <json>`** | 改形状文字；**v1.42 起只换文字、不动格式**——原有字体/字号/加粗/字色全部保留（旧版会被 WPS 重置成宋体，还要补一条 `format`）；`expect` 锚校验不符则**整批一条不改**（`ANCHOR_MISSING`）；默认解析到标题占位符，否则第一个有字形状——**强烈建议显式 -Shape**；每条返回 before/textAfter，**立刻比对** |
@@ -578,7 +578,7 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `bg` | `-Slide N\|-All [-Color #RRGGBB] [-Gradient [-Color]] [-Texture paper\|grid\|dot\|gradient] [-Image <图>] [-Reset]` | **页面背景/纹理**：纹理=生成一张 1600×900 PNG 再 `Background.Fill.UserPicture`（不碰 COM 纹理填充，WPS 上真生效）；`-Gradient` 写入不报错但 `Fill.Type` 回读仍 1 ⇒ **不可信，优先 `-Texture gradient`**；`-Reset` 交还母版 |
 | `anim` | `-Slide N\|-All [-Transition none\|fade\|push\|wipe\|split] [-Effect fade\|fly-in\|wipe\|zoom\|appear] [-OnClick] [-Duration 0.6]` | **切换与入场动画**：返回 `transition.matches`（写入=回读）、`MainSequence` 前后条数、`unsupported`。⚠️ **只能证明写进去了，不能证明放映真播**——要交付就 F5 人看一眼；`unsupported:true` 别当成生效 |
 | `format` | `-Slide N -Shape <名> `+ 格式项 | 改文字格式（字体/字号/加粗/斜体/颜色/对齐/填充），返回回读值 |
-| `font` | `-Doc [-Font 宋体] [-From N] [-To M]` | **全稿统一字体**：逐页扫所有文字（**含组合内部与表格单元格**），只写 `Font.Name`+`NameFarEast`，**不动字号/颜色/加粗/版式**；返回 `shapes`/`groups`/`tables`/`failed` 与样例。⚠️ 换字体常使**字身变宽而多折行**，跑完必须 `render -Overview` 复核，个别挤爆的框用 `format -Size` 收一档 |
+| `font` | `-Doc [-Font 宋体] [-From N] [-To M]` | **全稿统一字体**：逐页扫所有文字（**含组合内部与表格单元格**），只写 `Font.Name`+`NameFarEast`，**不动字号/颜色/加粗/版式**；返回 `shapes`/`groups`/`tables`/`failed` 与样例。**v1.43**：也不再改文本框几何（长度/高度保持不变；旧版 WPS 会把框收缩到文字高度，330pt 的正文框会变成 85.6pt）。⚠️ 中文文本请给**中文字体**（`宋体`/`微软雅黑`）；给 `Arial` 这类西文字体时中文会被 WPS 回落成宋体，回读与目检都对不上。⚠️ 换字体常使**字身变宽而多折行**，跑完必须 `render -Overview` 复核，个别挤爆的框用 `format -Size` 收一档 |
 | `notes` | `-Slide N (-Text\|-TextFile\|-Clear)`；**不带载荷 = 只读** | 读写演讲者备注。**v1.39**：返回 `notes{mode:placeholder\|textbox\|none,text,cleared,existed}`（`none`=这页本来没备注，不报错）；空白版式先探 NotesPage 占位符、没有就建 `woc-notes` 文本框兜底（幂等复用，占位符写失败也自动降级）；真失败码 `NOTES_UNAVAILABLE` |
 | `view` | `-Slide N` | 把 WPS 窗口切到那一页（唯一"跟随"手段，不动内容） |
 | `render` | `-Doc [-From 1] [-To 4] -Out <目录> [-Width 1100]`；**总览：`-Overview`（每次 ≤24 页，6 页拼一张并带页码）** | 逐页 EMF→PNG（**每次最多 4 页**）；写盘者是 helper，**明文可看**；`-Overview` 是"交付前过一遍全稿"的经济方式。**v1.32：render / export png\|jpg 前后会保存/恢复你的剪贴板**（`Slide.Copy` 用完不吞你复制的内容，恢复内容不进 Win+V 历史）。**v1.39**：默认 **2× 超采样**（EMF 先 2× 栅格化再降回原宽，**输出尺寸不变**），`-NoSupersample` = v1.38 逐字节同路径；返回 `supersampled{enabled,factor,rasterWidth,outputWidth}`/`width`/`smallestFont`，本页最小字号 <15 pt 给 `artifactHint`——**只有小字发虚 = 渲染伪影，别改字色/字效** |
@@ -590,7 +590,7 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `outline` | `-Doc [-Out 大纲.md\|.json]` | **导出大纲**：每页标题 + 要点 + 备注（按上→下、左→右的阅读序）。给"AI 写讲稿"这条链路供料：命令只负责抽取，写讲稿交给模型，`notes` 写回。⚠️ **`-Profile` 必须用 ASCII 别名** `report/review/bid/internal`（枚举值不是中文；中文**内容**走命令行没问题，见文首「参数写法」） |
 | `align` | `-Slide N -Mode left\|right\|top\|bottom\|center-h\|same-width\|same-height\|distribute-h\|distribute-v [-Shapes "a,b,c"]` | 对齐/等距分布/统一尺寸（`-Shapes` 省略=该页全部形状）；返回每个形状的最终几何 |
 | `zorder` | `-Slide N (-Name 名 \| -ShapeIdx n) [-Where front\|back]` | 置顶/置底（图片压字时用） |
-| `restore` | `-Doc [-Since 快照\|tag] [-Shapes "3!备注,4!title"]` | **文本级回滚**：把文字退回快照状态（版式/新增形状不还原）；`-Since prereplace` = 退回上一次 `replace` 之前（含组合/表格/备注/页脚）。改坏了先回滚再想别的 |
+| `restore` | `-Doc [-Since 快照\|tag] [-Shapes "3!备注,4!title"]` | **文本级回滚**：只把**文字**退回快照状态——版式、几何、字号、快照后新增的形状/页**都不还原**（也别指望用它撤销插页/改字体）。`-Since prereplace` = 退回上一次 `replace` 之前（含组合/表格/备注/页脚）。改坏了先回滚再想别的 |
 | `snapshot` | `-Doc [-Tag 名]` | 存文本级快照（每页形状名+文字，默认存 %LOCALAPPDATA%\wps-office-cooperate\ppt-snapshots） |
 | `diff` | `-Doc [-Since 快照\|tag]` | 与快照比：哪页哪个形状的文字变了（before→after）、页增删。**v1.39**：前插/删页不再把后面每页都报成改动——用页键（标题文本，否则第一个非空文本）在 −5..+5 找位移，**先看 `summary.indexShift`，为 0 才按页号直读**；位移≠0 时 `changed[].slide` 是当前页号、另给 `slideBefore`（快照页号），`suspectShift:true` 时别信明细 |
 | `save` | `-Doc [-As <路径>]` | 保存 / 另存（`.pdf` = 导出 PDF） |

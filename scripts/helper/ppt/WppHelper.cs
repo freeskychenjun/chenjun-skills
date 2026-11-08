@@ -2285,6 +2285,11 @@ internal static partial class Program
         }
         string text = ShapeText(sh);
         if (text == null || text.Length == 0) return;
+        // v1.43: WPS re-fits a text frame whenever the run font is rewritten, which shrank the
+        // frame to the text height (a 330pt body box became 85.6pt, a 60pt cover title 36.3pt).
+        // Pin the geometry across the write, exactly like text/textbox/format do.
+        object[] geo = null;
+        try { geo = PinFrame((object)sh); } catch (Exception) { }
         try
         {
             dynamic tr = sh.TextFrame.TextRange;
@@ -2299,6 +2304,13 @@ internal static partial class Program
                 });
         }
         catch (Exception) { sw.Failed++; }
+        finally
+        {
+            if (geo != null)
+            {
+                try { RestoreFrame((object)sh, geo); } catch (Exception) { }
+            }
+        }
     }
 
     /// <summary>v1.39 (P0-2): resolve the notes body. A page created with the blank layout has no
