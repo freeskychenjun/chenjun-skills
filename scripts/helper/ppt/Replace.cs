@@ -107,7 +107,14 @@ internal static partial class Program
         public void SetWhole(string value)
         {
             if (Plain != null) { Plain.Text = value; return; }
+            // v1.41: a text write must not shrink the frame (WPS re-fits on every write) - the
+            // replacement is supposed to keep the slide layout, so pin the geometry around it.
+            // The (object) cast keeps the call statically bound: Frame is dynamic, and a dynamic
+            // call to the enclosing type's private static method fails at run time from a nested
+            // class (RuntimeBinderException: TextSlot does not contain PinFrame).
+            object[] geo = PinFrame((object)Frame);
             Frame.TextFrame.TextRange.Text = value;
+            RestoreFrame((object)Frame, geo);
         }
     }
 
@@ -589,8 +596,10 @@ internal static partial class Program
                     // span covers whole runs (measured: it takes the following run's
                     // font), so snapshot the first character's font and put it back.
                     FontSnap snap = SnapFont(slot, sp.Start0);
+                    object[] geo = PinFrame((object)slot.Frame);   // v1.41: keep the frame the deck was laid out with
                     sub.Text = sp.Repl;
                     fontProblems = ApplyFontSnapshot(slot, sp.Start0, sp.Repl.Length, snap);
+                    RestoreFrame((object)slot.Frame, geo);
                 }
             }
             catch (Exception e)
@@ -841,7 +850,15 @@ internal static partial class Program
                     { "now", Clip(now, 50) }, { "restored", Clip(want, 50) }
                 });
             }
-            catch (Exception) { failed++; }
+            catch (Exception e)
+            {
+                // v1.41: say why a restore failed instead of only counting it.
+                failed++;
+                details.Add(new Dictionary<string, object> {
+                    { "slide", slide }, { "where", where }, { "shape", name },
+                    { "error", Clean(e.GetType().Name + ": " + e.Message) }
+                });
+            }
         }
 
         Dictionary<string, object> r = new Dictionary<string, object>();

@@ -847,7 +847,13 @@ internal static partial class Program
         d["fill"] = fillRgb == null ? null : DeckTheme.Hex(Convert.ToInt32(fillRgb, CultureInfo.InvariantCulture));
         if (text.Length > 0)
         {
-            d["font"] = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.NameFarEast, null), CultureInfo.InvariantCulture);
+            // v1.41: report both faces and never hand back an empty string - a shape whose Chinese
+            // face was reset had font:"" and looked like "the font was dropped".
+            string farEast = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.NameFarEast, ""), CultureInfo.InvariantCulture);
+            string latin = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.Name, ""), CultureInfo.InvariantCulture);
+            d["font"] = farEast.Length > 0 ? farEast : latin;
+            d["fontFarEast"] = farEast;
+            d["fontLatin"] = latin;
             double fs = Convert.ToDouble(TryGet(() => (object)sh.TextFrame.TextRange.Font.Size, (object)0.0), CultureInfo.InvariantCulture);
             d["size"] = fs > 0 && fs < 4000 ? (object)Math.Round(fs, 1) : null;
         }
@@ -1713,8 +1719,10 @@ internal static partial class Program
         List<dynamic> shapePlan = new List<dynamic>();
         List<string> newTexts = new List<string>();
         List<string> oldTexts = new List<string>();
+        int itemNo = 0;
         foreach (object raw in items)
         {
+            itemNo++;
             Bag it = new Bag(raw);
             int slideIdx = it.Int("slide", 0);
             if (slideIdx < 1) throw new Fail("BAD_ARGS", "every text item needs \"slide\" (1-based)");
@@ -1726,7 +1734,14 @@ internal static partial class Program
             catch (Exception) { }
             if (shapeName != null)
             {
-                sh = ResolveShape(slide, it, "shape", "shapeIdx", true);
+                // v1.41: say WHICH item failed - a bare "no shape named X" left the caller guessing
+                // which slide was wrong and the all-or-nothing check then looked like a bug.
+                try { sh = ResolveShape(slide, it, "shape", "shapeIdx", true); }
+                catch (Fail f)
+                {
+                    throw new Fail(f.Code, "item " + itemNo + " of " + items.Count + " (slide " + slideIdx + "): "
+                        + f.Message + " - no item was changed");
+                }
             }
             else
             {
@@ -1753,9 +1768,9 @@ internal static partial class Program
             if (tf != null)
             {
                 if (!File.Exists(tf)) throw new Fail("BAD_ARGS", "text file not found: " + tf);
-                newText = File.ReadAllText(tf, Encoding.UTF8);
+                newText = NormalizeParagraphs(File.ReadAllText(tf, Encoding.UTF8));
             }
-            else newText = it.Need("text");
+            else newText = NormalizeParagraphs(it.Need("text"));
             shapePlan.Add(sh);
             oldTexts.Add(cur);
             newTexts.Add(newText);
@@ -1767,7 +1782,9 @@ internal static partial class Program
         {
             for (int k = 0; k < shapePlan.Count; k++)
             {
+                object[] geo = PinFrame((object)shapePlan[k]);   // v1.41: a text write must not resize the box
                 shapePlan[k].TextFrame.TextRange.Text = newTexts[k];
+                RestoreFrame((object)shapePlan[k], geo);
                 done++;
             }
         }
@@ -1810,6 +1827,42 @@ internal static partial class Program
 
     // ------------------------------------------------------------ textbox / image / table / shape
 
+    /// <summary>v1.41: WPS re-fits a text frame to its text whenever the text or the font changes
+    /// (TextFrame.AutoSize defaults to "shape to fit text"), so a box the caller sized collapses to
+    /// the text height after the command returns - e.g. -H 48 came back as 31.5. Pin the frame
+    /// (auto-size off) before the write and put the caller's geometry back afterwards.</summary>
+    private static object[] PinFrame(dynamic sh)
+    {
+        object[] geo = new object[4];
+        try { geo[0] = sh.Left; geo[1] = sh.Top; geo[2] = sh.Width; geo[3] = sh.Height; }
+        catch (Exception) { }
+        try { sh.TextFrame.AutoSize = 0; } catch (Exception) { }
+        return geo;
+    }
+
+    private static void RestoreFrame(dynamic sh, object[] geo)
+    {
+        if (geo == null) return;
+        try { sh.TextFrame.AutoSize = 0; } catch (Exception) { }
+        try
+        {
+            if (geo[0] != null) sh.Left = geo[0];
+            if (geo[1] != null) sh.Top = geo[1];
+            if (geo[2] != null) sh.Width = geo[2];
+            if (geo[3] != null) sh.Height = geo[3];
+        }
+        catch (Exception) { }
+    }
+
+    /// <summary>v1.41: a paragraph break in PowerPoint is CR, so a LF written through
+    /// TextRange.Text collapses to a space inside one paragraph (three lines came back as one line).
+    /// Accept the JSON-escaped "\\n", a real LF, or CRLF and emit CR per line.</summary>
+    private static string NormalizeParagraphs(string text)
+    {
+        if (text == null) return null;
+        return text.Replace("\\r\\n", "\n").Replace("\\n", "\n").Replace("\r\n", "\n").Replace("\n", "\r");
+    }
+
     private static object TextboxCmd(Bag a)
     {
         dynamic p = RequirePres(a, true);
@@ -1821,7 +1874,8 @@ internal static partial class Program
         string boxName = a.Str("name", null);
         if (boxName != null) { try { tb.Name = boxName; } catch (Exception) { } }
         dynamic tr = tb.TextFrame.TextRange;
-        tr.Text = TextFrom(a).Replace("\\n", "\n");
+        object[] frame = PinFrame((object)tb);   // v1.41: keep the requested box (no shrink-to-fit)
+        tr.Text = NormalizeParagraphs(TextFrom(a));   // v1.41: one line per paragraph mark
         // v1.39 (P0-1): -Font absent => inherit the deck theme font (what slide -Preset and the
         // Kinds.cs layouts do); a hand-made textbox used to fall back to WPS's SimSun default.
         string font = a.Str("font", null);
@@ -1843,6 +1897,7 @@ internal static partial class Program
         // WPS re-fit the box when the text was written: put the requested geometry back so the
         // box (and the fits check below) uses the size the caller asked for, like Kinds.cs does.
         try { tb.Left = (float)l; tb.Top = (float)t; tb.Width = (float)w; tb.Height = (float)h; } catch (Exception) { }
+        RestoreFrame((object)tb, frame);   // v1.41: second pass - WPS re-fits again after the geometry write
         string name = Convert.ToString(TryGet(() => (object)tb.Name, ""), CultureInfo.InvariantCulture);
         // read-back so one command is enough to verify the theme font / margins (acceptance: no
         // -Font => font.nameFarEast equals the theme font)
@@ -2008,8 +2063,10 @@ internal static partial class Program
         string text = a.Str("text", null);
         if (text != null)
         {
-            shp.TextFrame.TextRange.Text = text.Replace("\\n", "\n");
+            object[] frame = PinFrame((object)shp);   // v1.41: text write must not shrink the shape
+            shp.TextFrame.TextRange.Text = NormalizeParagraphs(text);
             ApplyFont(shp.TextFrame.TextRange, a);
+            RestoreFrame((object)shp, frame);
         }
         string wantName = a.Str("name", null);
         if (wantName != null && wantName.Length > 0) { try { shp.Name = wantName; } catch (Exception) { } }
@@ -2026,16 +2083,20 @@ internal static partial class Program
         dynamic sh = ResolveShape(slide, a, "shape", "shapeIdx", true);
         string text = ShapeText(sh);
         if (text.Length == 0) throw new Fail("BAD_ARGS", "that shape has no text; format only works on text shapes (use textbox first)");
+        object[] frame = PinFrame((object)sh);   // v1.41: applying a font re-fits the frame on WPS; keep the box
         ApplyFont(sh.TextFrame.TextRange, a);
         string fill = a.Str("fill", null);
         if (fill != null) { try { sh.Fill.Solid(); sh.Fill.ForeColor.RGB = ColorOf(fill, 0xFFFFFF); } catch (Exception) { } }   // v1.40: same order fix as shape add
+        RestoreFrame((object)sh, frame);
         return new Dictionary<string, object> {
             { "slide", a.Int("slide", 0) },
             { "shape", Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture) },
             { "readBack", new Dictionary<string, object> {
                 { "font", Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.Name, ""), CultureInfo.InvariantCulture) },
+                { "fontFarEast", Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.NameFarEast, ""), CultureInfo.InvariantCulture) },
                 { "size", TryGet(() => (object)sh.TextFrame.TextRange.Font.Size, null) },
-                { "bold", TryGet(() => (object)sh.TextFrame.TextRange.Font.Bold, null) }
+                { "bold", TryGet(() => (object)sh.TextFrame.TextRange.Font.Bold, null) },
+                { "h", Math.Round(Convert.ToDouble(TryGet(() => (object)sh.Height, (object)0.0), CultureInfo.InvariantCulture), 1) }
             } }
         };
     }

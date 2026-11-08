@@ -96,7 +96,9 @@ woc.ps1 ppt image -Doc "D:\稿\汇报.pptx" -Slide 3 -Path "D:\稿\图\右岸.jp
 ```
 
 字段：`slide`（必）、`text` 或 `textFile`（二选一）、`l/t/w/h`、`name`、`margin`（不传=0；`-1` 语义=保留 WPS 默认）、`font`/`size`/`bold`/`italic`/`color`/`align`。
-换行写 `\\n`（JSON 里两个反斜杠 + n，helper 会转成真换行）。
+换行写 `\\n`（JSON 里两个反斜杠 + n）；**v1.41 起每一行是真的段落**（原来会被 WPS 压成一行空格）。
+**v1.41 起 `l/t/w/h` 就是最终几何**：helper 会关掉 WPS 的"按文字缩放文本框"并回写这四个值，命令返回后 `read` 到的 `h` 等于你请求的 `h`（原来会被压成文字高度，例如 `-H 48` 回读 31.5）。
+⚠️ **返回里的 `textAfter` 是单行摘要**（换行显示成空格）——要证明"确实写了 3 段"请看 `read` 回读的 `text`（`text` 里换行是 `\n`），不要用 `textAfter` 判多行。
 
 返回：
 
@@ -169,6 +171,10 @@ woc.ps1 ppt text -Doc "D:\稿\汇报.pptx" -Items text-items.json
 不写 `shape` 时：先找标题占位符，再找第一个有文字的形状。
 
 **怎么判成功**：`ok:true` + 逐条比对 `applied[].textAfter`。`ANCHOR_MISSING` = 前缀不符（`nothing was changed`）。**一条 `text -Items` 干的活别拆成 N 条 `text`**。
+**整批是全有或全无**：任一条失败，其余条目一个字都不会被改；v1.41 起错误消息会点名第几条、哪一页，例如
+`item 2 of 2 (slide 5): no shape named "NoSuchShape 9" on that slide; read the slide to see shape names - no item was changed`
+—— 按这句话去看那一页的 `read`（不要以为是命令本身坏了）。`\\n` 写多行同样是真的分段，形状几何不会被文字压扁。
+⚠️ **别用 `textAfter` 证明多行**：它只是单行摘要（换行显示成空格）；判"确实写成了 2 段"请看 `read` 回读的 `text`。
 
 > 状态：**v1.40 实测通过**（pass1 全校验 → pass2 才写，失败按序回滚）。
 
@@ -190,10 +196,12 @@ woc.ps1 ppt text -Doc "D:\稿\汇报.pptx" -Items text-items.json
 返回：
 
 ```json
-{"ok":true,"result":{"slide":3,"shape":"cap-photo","readBack":{"font":"微软雅黑","size":12.0,"bold":-1}}}
+{"ok":true,"result":{"slide":3,"shape":"cap-photo","readBack":{"font":"微软雅黑","fontFarEast":"微软雅黑","size":12.0,"bold":-1,"h":96.0}}}
 ```
 
-**怎么判成功**：`readBack` 三项与请求一致（WPS 的 `bold` 回读是 `-1`/`0`）。形状没有文字会直接 `BAD_ARGS`。
+**怎么判成功**：`readBack` 与请求一致（WPS 的 `bold` 回读是 `-1`/`0`；`font` 是西文字体、`fontFarEast` 是中文字体，中文字形看后者）。
+**v1.41 起改字体不会改变形状高度**：原来 WPS 会在设字体后把 frame 收缩成文字高度（330 → 85.6），现在 helper 关掉自动缩放并在写完回写几何；`readBack.h` 就是改完的高度，可直接比对。
+形状没有文字会直接 `BAD_ARGS`。
 整套换字体用 `font -Font <字体名>`（全稿扫一遍，含组合/表格单元格），不要拿 `format` 逐形状刷。
 
 > 状态：**v1.40 实测通过**（`format` 的 `fill` 与 `shape add` 用同一处顺序修复）。`align` 中文别名**按代码参数整理**。
@@ -283,10 +291,11 @@ woc.ps1 ppt close -Doc "D:\稿\汇报.pptx" -Save                    # 关掉（
 
 ## 10. 怎么验证改对了（一次 `read` 就够）
 
-v1.40 起 `read` 的每个 shape 多三个可直接判读的字段（真机已验证）：
+v1.40 起 `read` 的每个 shape 多三个可直接判读的字段（真机已验证），v1.41 起字体字段扩成**三件套**：
 
-- `fill`：`#RRGGBB` 字符串；无填充 / 透明为 `null`；
-- `font`：中文字体名（`Font.NameFarEast`）；**没有文字的形状没有这个键**；
+- `fill`：`#RRGGBB` 字符串；无填充 / 透明为 `null`；**没有文字的图片/形状也可能是 `null`**；
+- `font`：中文字面字体名；v1.41 起**取不到才回落到西文名，不再返回空串**；**没有文字的形状没有这个键**；
+- `fontFarEast` / `fontLatin`：中文字体 / 西文字体（v1.41 新增）——判断"中文实际用的哪个字体"看 `fontFarEast`；
 - `size`：字号（pt，数字）；**没有文字的形状没有这个键**；WPS 取的是整段 `TextFrame.TextRange.Font.Size`，**混排时会返回首个 run 的字号**（不代表每一行）。
 
 `name` / `ph` / `type` / `l` / `t` / `w` / `h` / `text` 沿用旧字段（注意 `l/t/w/h` 是**字符串**，`type` 是数字字符串，`ph` 是 `"title"`/`"body"`/数字/`null`）。
@@ -302,19 +311,19 @@ woc.ps1 ppt read -Doc "D:\稿\汇报.pptx" -From 3 -Count 1
  "items":[{"i":3,"layout":"12","shapes":[
    {"i":1,"name":"图片 3","type":"13","ph":null,"l":"0.0","t":"0.0","w":"480.0","h":"540.0","text":"","fill":null},
    {"i":2,"name":"cap-photo","type":"17","ph":null,"l":"504.0","t":"404.0","w":"420.0","h":"96.0",
-    "text":"左岸生态护坡（2026 年 4 月）","fill":null,"font":"微软雅黑","size":14.0},
+    "text":"左岸生态护坡（2026 年 4 月）","fill":null,"font":"微软雅黑","fontFarEast":"微软雅黑","fontLatin":"Arial","size":14.0},
    {"i":3,"name":"divider-1","type":"1","ph":null,"l":"80.0","t":"200.0","w":"800.0","h":"3.0","text":"","fill":"#EDA103"}]}]}}
 ```
 
 - **验配色**：`shapes[].fill == "#EDA103"`，一眼定论；
-- **验字体/字号**：`shapes[].font == "微软雅黑"`、`size == 14.0`；
-- **验文字**：`text` 与意图一致（读回被截到 160 字）；
+- **验字体/字号**：`font` / `fontFarEast == "微软雅黑"`（中文实际字形看 `fontFarEast`）、`size == 14.0`；`fontLatin` 用来确认西文部分；
+- **验文字**：`text` 与意图一致（读回被截到 160 字；多行是真 `\n`）；
 - **验版式几何**：`l/t/w/h`（出页、压字、越界都由它们判）。
 - `read` 没有 `-Slide`：看单页用 `-From N -Count 1`；整稿一次最多 30 页，会分页。
 
 **不要**为了看配色/字体去解包 pptx XML、用 python/zipfile 读 pptx、或用 System.Drawing 扫像素——本机 DGS 透明加密，**被 WPS 保存过的 `.pptx` 落盘是密文**（头 `17DA5FA01633CD9A`；只读 `open`→`close -Saved:$false` 不改文件、不产生密文），那些路要么开不了、要么算错，还白烧 5–10 步。
 
-> 状态：**v1.40 实测通过**（`fill`/`font`/`size` 三字段由 Lead 真机验证；本次审计的「配色验证」正是这一步该取代的 8–18 步自证）。
+> 状态：**v1.41 实测通过**（`fill` 自 v1.40、`font`/`fontFarEast`/`fontLatin`/`size` 字体四件套自 v1.41；本次审计的「配色验证」正是这一步该取代的 8–18 步自证）。
 
 ---
 
@@ -385,6 +394,6 @@ woc.ps1 ppt render -Doc "D:\稿\汇报.pptx" -Overview -Out "D:\稿\验收"
 | `slide`（dup） | `doc` `index` | `at` |
 | `save` | `doc` | `as` |
 | `close` | `doc` | `save` |
-| `read` | `doc` | `from` `count`（无 `slide`） |
+| `read` | `doc` | `from` `count`（无 `slide`）；返回的 shape 回读字段：`fill` `font` `fontFarEast` `fontLatin` `size` `l/t/w/h` `text` |
 
 **错误速查**：`ANCHOR_MISSING`（`expect` 前缀不符，整批未改）｜`BAD_ARGS`（缺键/类型不存在，例如 `type:"line"`）｜`NOT_OPEN`（这份稿没被 `open`）｜`TIMEOUT`（WPS 弹了对话框，关掉重试）｜`COM_ERROR`（WPS 忙或图片加密）。

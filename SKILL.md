@@ -1,21 +1,21 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.40
+version: 1.41
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.40（2026-11-08）**：**PPT 简单任务提效——参数可知、噪声归零**。起因：6 次「简单任务」试点审计（3 类任务 ×2 次、全新子代理、同一份 8 页中文汇报稿）实测中位 **41.5 步 / 10.6 min**（目标本来 4–8 步），而墙钟 **74% 在等模型**、真正改稿只要 **1–3 条命令** ⇒ 唯一有效杠杆是**压步数**。三个空转源本版逐一对治：读 C# 源码找参数（单次 0–14 步，中位 9）、自证过重（8–18 步）、环境摸索（app 名/密文/扫像素）。
+**版本 v1.41（2026-11-08）**：**PPT 几何与段落两个长期 BUG 收口**——写文字不再压扁文本框、`\n` 变成真段落。复测同一批「简单任务」：中位 **22 步 / 6.2 min**（v1.39 基线 41.5 步 / 10.6 min，**−47% / −42%**），读 helper 源码 **0 步**（原中位 5.5 步）。真机 `run_v141` 40/40、`run_v140` 59/59、`run_v139` 35/35 全过。
 
-- **① 参数不用猜：新增 [reference/ppt-json.md](reference/ppt-json.md) 速查卡**：`batch` 的 `{"ops":[...]}`、`image`、`textbox`、`shape -Action add`、`text -Items`、`format`、`slide -Preset split|gallery`、`slide -Action dup`、`save`/`close` 全部给**可照抄的完整 JSON + 命令行 + 返回与判成功标准**，另有 5 条常见组合。**要用 batch / `text -Items` / `format` / `slide -Items` 时先开这张卡，别去 grep helper 的 C# 源码。**
-- **② 一次 `read` 就能验收**：`read` 的每个 shape 新增 `fill`（`#RRGGBB`；无填充/透明为 `null`）、`font`（中文字体名 `NameFarEast`）、`size`（pt）——验配色/字体不用再解包 XML、扫像素或 python 读 pptx（落盘是密文）；`shape -Fill` 改完同页 `read` 看到该色即生效。
-- **③ 修 BUG：`shape -Fill` 在 WPS 一直无效**（v1.1–v1.39，PPT 支持自 v1.1 起就有这行）：旧顺序先设色后 `Fill.Solid()`，WPS 上把颜色重置成白；现在先 `Solid()` 再设 `ForeColor`，`shape add` 与 `format` 同修。`shape -Type line` 曾静默画成椭圆，现在直接 `BAD_ARGS` 并提示「分隔线用 `-Type rect` + 高度 2–4 pt」。
-- **④ `check` 噪声：手摆页码不再误报**：手工文本框写的页码（形如「3」、位于页面下缘 ≥75% 高度、1–3 位纯数字）不再按正文判字号违规，并算作「可见页码」满足 `pagenum`（同一份稿 major **15→1**），不必再 `-Config '{"suppress":[{"rule":"pagenum"}]}'`。
-- **⑤ 文档三节**：`SKILL.md` 新增「先看速查卡、别读源码」「环境硬规矩（app 名 / 密文 / 配色检测）」「验收收敛（`check` 为主 + 最多 1 轮 `render`）」；审计全文见 `docs/feedback/2026-11-08-ppt-simple-task-audit-pilot.md`（仅本地，不进发布包）。
-- **验收**：速查卡 21 段 JSON 逐块 `ConvertFrom-Json` 全部合法；`-Fill` 改完 `read` 的 `fill` 与请求一致；手摆页码稿 `check` major 15→1。
+- **① 几何不再被压扁**：`textbox` / `text -Items` / `shape -Action add -Text` / `replace` / `format` 在写文字或改字体前先关掉 WPS 的「按文字缩放文本框」（`TextFrame.AutoSize=0`），写完把 `Left/Top/Width/Height` 原样回写 ⇒ `-H 48` 回读就是 48，`format` 后原 330 pt 的框仍是 330 pt（`format` 返回 `readBack.h`）。
+- **② `\n` 是真段落**：`textbox -Text "a\nb\nc"` 写出 3 个段落（`read` 回读 3 行、`needHeight` 按 3 行算），`text -Items` 的 `"text":"a\nb"` 同样两段。⚠️ 各命令返回的 `textAfter` 仍是被 Clip 的**单行摘要**（换行显示成空格），要证明多行以 `read` 的 `text` 为准。
+- **③ `text -Items` 全有或全无 + 错误可定位**：任一条形状名不对则整批不落盘，错误形如 `item 2 of 2 (slide 5): no shape named "NoSuchShape 9" on that slide; read the slide to see shape names - no item was changed`（`BAD_ARGS`）。
+- **④ `read` 字体三件套**：每个有文字的形状给 `font`（中文字面，取不到才回落西文，**不再返回空串**）、`fontFarEast`、`fontLatin`；`format` 的 `readBack` 也加了 `fontFarEast` 与 `h`。
+- **⑤ 参数坑**：`-Bold $true` 会 `BAD_ARGS`（PS 5.1 把 `True` 当位置参数）——开关要么只写 `-Bold`，要么走 JSON `"bold":true`。
+- **验收**：`tests\ppt\run_v141.ps1` 40/40 PASS；`run_v140` 59/59、`run_v139` 35/35、`run_check` 全过。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
@@ -28,8 +28,8 @@ version: 1.40
 > - **调用错误的两种形态（v1.34；v1.39 起 `woc.ps1` 对形态①也兜底）**：① 命令名/参数名打错（ValidateSet 拒绝、未知参数、逗号列表被拆）时 PowerShell 在脚本正文之前就失败：**stdout 为空**、stderr 是宿主文本（含 `ParameterArgumentValidationError` / `Cannot validate argument` / `positional parameter` / `ParameterBinding`）、退出码 1；走 `woc.ps1` 时 v1.39 起会**额外补一条 `{"ok":false,"error":{"code":"BAD_ARGS","message":…,"argv":[…]}}`**（`argv` 回显真实到达的每个参数），但走 `woc.cmd` 或直接调 `*.ps1` 仍只有 stderr。**判据**：stdout 空 + 非 0 退出码 ⇒ 先怀疑参数绑定（看 `argv` 里逗号列表是否被拆成多个位置参数），改命令/参数，别当文档问题查。② 其余错误一律是 stdout 的 JSON 信封：`ok:false` + 退出码 2（`check*` 门禁为 3）。
 > 环境：Windows + WPS；首次调用会用系统自带 `csc.exe` 编译 helper（约 1 秒，之后按源码哈希缓存，不再编译）。
 
-> **阅读导航（先看这一条：本文件一次很可能读不完）**：本文件约 169 KB / 1014 行，**read 工具单次上限通常只有 50 KB 或 2000 行**，一次读往往到 Word 章末尾就断了。
-> - 三章位置（按标题定位最稳；行号为 2026-11-08 时点）：`# Word：…` :118 起、`# Excel：…` :298 起、`# PPT：…` :527 起。**Excel 章**依次是「Excel 命令速查 → Excel 侧已知限制 → 画散点 / 关系曲线 → write / format 的 items 格式 → 典型工作流」；**PPT 章的 v1.39–v1.40 新增小节**（v1.39：textbox / notes / theme -Detect / render / diff / check 装饰出血；v1.40：**PPT JSON 速查卡 / 环境硬规矩 / 验收收敛**）集中在速查表之后、`PPT 验收闭环` 之前——要用 `batch` / `text -Items` / `format` / `slide -Items` 时**先看 JSON 速查卡那一节**，完整 JSON 在 [reference/ppt-json.md](reference/ppt-json.md)。
+> **阅读导航（先看这一条：本文件一次很可能读不完）**：本文件约 170 KB / 1018 行，**read 工具单次上限通常只有 50 KB 或 2000 行**，一次读往往到 Word 章末尾就断了。
+> - 三章位置（按标题定位最稳；行号为 2026-11-08 时点）：`# Word：…` :119 起、`# Excel：…` :299 起、`# PPT：…` :528 起。**Excel 章**依次是「Excel 命令速查 → Excel 侧已知限制 → 画散点 / 关系曲线 → write / format 的 items 格式 → 典型工作流」；**PPT 章的 v1.39–v1.41 新增小节**（v1.39：textbox / notes / theme -Detect / render / diff / check 装饰出血；v1.40：**PPT JSON 速查卡 / 环境硬规矩 / 验收收敛**；v1.41：速查卡的「`\n` 真段落 / `textAfter` 别判多行 / `text -Items` 原子性 / 字体三件套」三条必记）集中在速查表之后、`PPT 验收闭环` 之前——要用 `batch` / `text -Items` / `format` / `slide -Items` 时**先看 JSON 速查卡那一节**，完整 JSON 在 [reference/ppt-json.md](reference/ppt-json.md)。
 > - **被截断时按工具结果里的 `Use offset=N to continue` 接着读**（只读了 Word 章就停的话，续读一次基本能覆盖整个 Excel 章）；**不要**改用 `grep` / `sed` 翻 `scripts\helper\*.cs` 猜参数——命令参数、限制和坑位都在本文件里。确实缺能力，按下方「skill 没覆盖时：合法逃生通道」反馈。
 
 ## 铁律（三个 app 通用，一条都不能省）
@@ -43,6 +43,7 @@ version: 1.40
 > ① **枚举值必须用 ASCII 别名**，如 `-Profile report\|review\|bid\|internal`（不是 `汇报`/`校审`）。ValidateSet 不匹配 = 直接绑定失败。
 > ② **逗号列表必须整体加引号**：`-Rules "overflow,outframe,placeholder"`。实测两种坏法：直接 `powershell -File scripts\woc.ps1 ... -Rules overflow,outframe` 时参数是 `[string]`，PowerShell 把数组**拼成空格串** `"overflow outframe"` ⇒ helper 报"未知规则"；而经 `cmd.exe` 调 `woc.cmd` 或从 PowerShell 函数里 `@args` 展开时会被**拆成 3 个位置参数** ⇒ `A positional parameter cannot be found that accepts argument 'outframe'`。同理 `-Slides "1-5,8"`、`-Shapes "a,b,c"`、`-Sources "a.pptx,b.pptx"`。
 > ③ 判据：**stdout 是空的 + 非 0 退出码** = 内层参数绑定失败（v1.39 之前只能看 stderr）。v1.39 起 `woc.ps1` 会兜底输出一条 `{"ok":false,"error":{"code":"BAD_ARGS","message":…,"argv":[…]}}`——先看 `argv` 里的参数是不是被拆开了/拼歪了。
+> ④ **`-Bold $true` 会 BAD_ARGS**（v1.41 实测）：PS 5.1 把 `True` 当**位置参数**传给脚本 ⇒ 绑定失败。布尔开关**要么只写 `-Bold`**（= 开），**要么走 JSON** `"bold":true`；同类的布尔开关（`-Italic`/`-Underline`）同理。**没有 `-Fly` 这个参数**，别照抄。要关就直接不写，别写 `$false`。
 
 
 0. **一份文档，一条通道（最重要）。** 一旦本 skill 打开了某份文档、或接管了用户正开着的那份，**在这次协作期间，这份文档的一切处理都走本 skill**：
@@ -71,7 +72,7 @@ version: 1.40
    反过来同样成立：用户给了"改"的任务，别在没改完、没 `render` 复核之前就宣布完成。
 8. **公式与脚注是"原生对象"，不是文字。** `formula` 写的是真 OMML 公式、`footnote` 写的是真脚注——它们**不随 `revise` 的 `replace` 改字**（公式内部文字不能用 find/replace 改，脚注正文也不在正文段落里）。要改公式就重插（`formula` 无删除命令，用 `undo` 或让用户手工删）；要改脚注一律 `footnote -Action edit`。同理，**含脚注的段落不要整段 `set_text`**——旧实现会把脚注一起删掉；改成段内 `replace` 并且不跨过引用标记。
 9. **app 名只有四个：`word` / `excel` / `ppt` / `office`**（`office` 只是转发别名）。**不存在** `powerpoint`、`pptx`、`presentation` 这些写法——`woc.ps1 powerpoint …` / `woc.ps1 pptx …` 一律 `BAD_ARGS`（v1.40 试点里有 1 次先写成 `powerpoint`，白费一步）。名字拿不准就先看本文档章标题：`# PPT：…`。
-10. **验收优先 `read`，不要绕路。** v1.40 起 `read` 的每个 shape 带 `fill` / `font` / `size`（外加 `name`/`ph`/`type`/`l`/`t`/`w`/`h`/`text`）：配色、字体、几何、文字**一条命令全看到**。**不要**解包 pptx XML、不要用 System.Drawing 扫像素、不要用 python-pptx/python-zipfile 读文件来"验证"——v1.40 审计里解包 XML 最长吃掉 3 步、读 helper 的 C# 源码找参数吃 0–14 步，全是白烧。
+10. **验收优先 `read`，不要绕路。** v1.40/v1.41 起 `read` 的每个 shape 带 `fill` / `font` / `fontFarEast` / `fontLatin` / `size`（外加 `name`/`ph`/`type`/`l`/`t`/`w`/`h`/`text`）：配色、中文/西文字体、字号、几何、文字**一条命令全看到**（`font` 已不再返回空串）。**不要**解包 pptx XML、不要用 System.Drawing 扫像素、不要用 python-pptx/python-zipfile 读文件来"验证"——v1.40 审计里解包 XML 最长吃掉 3 步、读 helper 的 C# 源码找参数吃 0–14 步，全是白烧。
 11. **WPS 保存过的 Office 文件在本机磁盘上是密文**：单位透明加密（DGS），文件头 `17 DA 5F A0 16 33 CD 9A`。**只读打开再 `close -Saved:$false` 不改文件**（实测 SHA256 不变、文件头仍是 `50 4B 03 04` 明文）——密文只出现在 `save` / `close -Save` / 用户 Ctrl+S 之后。COM 读内容（`read`/`check`/`render`）不受影响。要交给别人、或要用 python/离线工具读，先解密：`<skills>\decrypt-office-pdf\decrypt-files.ps1 -Path <文件或目录>`。**不要**花步数读文件头去"判断是否加密"，更不要当成文件损坏去修（v1.40 试点 T3 就是在这一步多花 7 步）。
 
 ### 接管提示（`hint`，v1.11）
@@ -558,7 +559,7 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `doctor` | — | 自检：ProgID 安装/在跑、wpp 进程数、开着的演示文稿 |
 | `status` | — | 实例与文稿清单（name / path / saved / readOnly / slides / active） |
 | `open` | `-Doc <路径> [-Show] [-ReadOnly] [-NoHint]` | 已开则复用；未开则打开；**路径不存在则新建空稿并保存到该路径**；返回 slides 与 slideSize。接管标记：`open` 只打窗口标题，**每页的页面标记由 `hint` 贴** |
-| `read` | `-Doc [-From 1] [-Count 30]` | 逐页：layout + 形状清单（编号/名称/类型/占位符/l/t/w/h/文字前 160 字/**v1.40 新增 `fill`/`font`/`size`**）+ 备注；>30 页自动分页（**验配色/字体就靠这几个字段，一次 read 就够，别解包/扫像素**；`size` 混排时取首 run 字号） |
+| `read` | `-Doc [-From 1] [-Count 30]` | 逐页：layout + 形状清单（编号/名称/类型/占位符/l/t/w/h/文字前 160 字/**`fill`/`font`/`fontFarEast`/`fontLatin`/`size`**）+ 备注；>30 页自动分页（**验配色/字体就靠这几个字段，一次 read 就够，别解包/扫像素**；`size` 混排时取首 run 字号；字体三件套 v1.41） |
 | `search` | `-Doc -Text <词> [-Max 50] [-Case]` | 跨页找文字：返回 页号/形状名/片段 |
 | `replace` | `-Doc -Find <词> [-Replace <新词>] [-Scope all\|slides\|groups\|tables\|notes\|footer\|master] [-Slides "1-5,8"] [-Regex] [-Case] [-Max 500] [-DryRun]`；**批量：`-Items <json>`** | **全稿查找替换**（Word 侧 `revise`、Excel 侧 `write` 的对等能力）：扫**正文 / 组合内部 / 表格单元格 / 备注页 / 页眉页脚**；**母版默认不动**，要改必须显式 `-Scope master`（一改波及全稿）。默认**忽略大小写**（`-Case` 区分）、`-Regex` 支持 `$1`；**每处写入前用 `Characters()` 回读校验**，不符进 `skipped` 绝不盲写；返回逐处 `before→after`+`context`，并自动存 `prereplace` 快照，`restore -Since prereplace` 一键盘回滚。`-Replace` 省略 = 删除匹配 |
 | `selection` | `-Doc` | 用户当前所在页与选中的形状名（需窗口开着） |
@@ -618,13 +619,15 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 ppt batch -Ops ops.json
 ```
 
-全部片段（`image` / `textbox` / `shape -Action add` / `text -Items` / `format` / `slide -Preset split|gallery` / `slide -Action dup` / `save` / `close`）、5 条常见组合、「一次 `read` 验收」见 [reference/ppt-json.md](reference/ppt-json.md)。`batch` 的外层是 `{"ops":[...]}`，**每个 op 就是一条完整 helper 请求**（自己带 `cmd` 与 `doc`），路径写绝对（wrapper 只对 `doc` 做相对路径解析）；`batch` 能跑任意普通命令（`open`/`read`/`check`/`render`/`snapshot`…），**`serve` 与嵌套 `batch` 除外**。**`slide -Preset` 的 `split` 里 `text` 的 `\n` 会被压成空格**——多行用 `points:["…","…"]` 数组，或建完页后一次 `text -Items` 重写。
+全部片段（`image` / `textbox` / `shape -Action add` / `text -Items` / `format` / `slide -Preset split|gallery` / `slide -Action dup` / `save` / `close`）、5 条常见组合、「一次 `read` 验收」见 [reference/ppt-json.md](reference/ppt-json.md)。`batch` 的外层是 `{"ops":[...]}`，**每个 op 就是一条完整 helper 请求**（自己带 `cmd` 与 `doc`），路径写绝对（wrapper 只对 `doc` 做相对路径解析）；`batch` 能跑任意普通命令（`open`/`read`/`check`/`render`/`snapshot`…），**`serve` 与嵌套 `batch` 除外**。
+
+> **v1.41 三条必记**：① `textbox` / `text -Items` / `shape -Text` 里的 `\n` 是**真段落**（`slide -Preset split` 的 `text` 例外，仍会压成空格，多行用 `points` 数组）；各命令返回的 `textAfter` 只是**单行摘要**，证明多行看 `read` 的 `text`。② `text -Items` **全有或全无**，错误会点名 `item N of M (slide K)`。③ `read` 可看 `fill` / `font` / `fontFarEast` 验配色字体；`-Bold $true` 会 `BAD_ARGS`（只写 `-Bold` 或走 JSON `"bold":true`）。
 
 **环境硬规矩（都是实测踩出来的，别试）**：
 
 - **app 名只有 `ppt`**：`woc.ps1 ppt …`；没有 `powerpoint` 这个 app 名。
 - **不要**用 python / zipfile / openpyxl 直读 WPS 保存过的 `.pptx`：本机 DGS 透明加密，**被 WPS 保存过**的文件落盘就是密文（文件头 `17 DA 5F A0 16 33 CD 9A`）——这是**环境正常行为，不是文件损坏**；**只读打开再 `close -Saved:$false` 不改文件**（实测 SHA256 不变），密文只出现在 `save`/`close -Save`/Ctrl+S 之后。读内容用 `read`（COM）、`theme -Detect`、`render`；要交给别人或必须用 python 读，先解密：`<skills>\decrypt-office-pdf\decrypt-files.ps1 -Path <文件或目录>`。**不要**花步数去读文件头判断加不加密，更别当成损坏去修（试点 T3 在这上面多花 7 步）。
-- **验配色/字体 = 一次 `read`**（v1.40 起每个 shape 多 `fill`/`font`/`size`，见下方 `read` 行）；要看整稿配色用 `theme -Detect`（面积加权采真实画面色）。**不要**自己解包 XML 或扫像素算颜色。
+- **验配色/字体 = 一次 `read`**（v1.40 起每个 shape 多 `fill`/`font`/`size`，v1.41 起字体扩成 `font`/`fontFarEast`/`fontLatin` 三件套、`format` 的 `readBack` 带 `h`，见下方 `read` 行）；要看整稿配色用 `theme -Detect`（面积加权采真实画面色）。**不要**自己解包 XML 或扫像素算颜色。
 - **`shape` 没有 `-Type line`**：分隔线 = `-Type rect` + `-H 2–4`（写 `line` 现在直接 `BAD_ARGS`）。
 - **`-Fill` 自 v1.40 起真生效**（v1.1–v1.39 在 WPS 上被 `Solid()` 重置成白）：`shape -Action add -Type rect … -Fill "#EDA103"` 之后，同页 `read` 该形状应显示 `"fill":"#EDA103"`。
 
@@ -953,7 +956,7 @@ ppt diff -Doc 稿.pptx -Since pre
 
 1. **`check -Doc`** —— 主判据，看 `summary.blocker:0`（门禁加 `-MinSeverity blocker -ExitCode`）；`major`/`minor` 逐条判断是不是真问题（人工老稿误报多），别按条数硬修。
 2. **`render` 恰好 1 轮** —— 二选一：`-Overview -Out <目录>`（每 6 页拼一张）通看一遍，或只渲改动到的 ≤4 页（`-From N -To M`）。**不要逐页来回渲、不要为一个怀疑反复放大取证**（小字发虚先看 `artifactHint`/`smallestFont`：只有小字有亮边/重影 = 栅格化伪影，别据此改字色/字效）。
-3. **验配色/字体不靠 `render`** —— 一次 `read` 看 shapes 的 `fill`/`font`/`size`（v1.40 新增字段），比看图准。
+3. **验配色/字体不靠 `render`** —— 一次 `read` 看 shapes 的 `fill`/`font`/`fontFarEast`/`size`，比看图准；改完字体想看框有没有被压扁，看 `format` 返回的 `readBack.h`（v1.41 起写文字不再改几何）。
 4. 修（`text` / `align` / `table` / `theme -Apply` / `format`）→ `save`。**修完不必再整轮 render**：再 `check` 一次 blocker 为 0 即可；只有改动跨多页时才补渲那几页（仍算同一轮）。
 5. **`diff -Since <快照>` 只在要证明改动范围时用**；**「关掉重开再渲染比对像素」只在怀疑没落盘时做**（`save` 返回了 `saved` 路径就说明已落盘，正常交付不需要）。
 
@@ -1007,7 +1010,7 @@ ppt diff -Doc 稿.pptx -Since pre
 - [reference/excel-quirks.md](reference/excel-quirks.md) —— WPS 表格 COM 的实测差异与坑（冒充 Excel、SaveAs 身份变化、块数组 0 基、渲染走剪贴板……）。
 - [reference/ppt-quirks.md](reference/ppt-quirks.md) —— WPS 演示的实测差异与坑（页码占位符每页 "1"、`Crop*` 单位是点、`SmartArt.AllNodes` E_FAIL、`Presentation.Tags` 被拒……）。
 - [reference/ppt-presets.md](reference/ppt-presets.md) —— PPT 预设版式 8 档 + `canvas`/`grid`/`reuse` 的 `-Items` 字段契约与示例 JSON（v1.34 新增）。
-- [reference/ppt-json.md](reference/ppt-json.md) —— **PPT JSON 速查卡（v1.40，照抄就能跑）**：`batch` 外层、`image`/`textbox`/`shape`/`text -Items`/`format`/`slide -Preset`/`slide -Action dup`/`save`/`close` 的完整 JSON + 命令行 + 返回判据，附 5 条常见组合与「一次 `read` 验收」。
+- [reference/ppt-json.md](reference/ppt-json.md) —— **PPT JSON 速查卡（v1.40 起，v1.41 增补，照抄就能跑）**：`batch` 外层、`image`/`textbox`/`shape`/`text -Items`/`format`/`slide -Preset`/`slide -Action dup`/`save`/`close` 的完整 JSON + 命令行 + 返回判据，附 5 条常见组合、「一次 `read` 验收」、`\n` 真段落与 `textAfter` 口径、`text -Items` 原子性与错误定位、字体三件套。
 - [reference/encryption.md](reference/encryption.md) —— 落盘即密文的现象、为什么 COM 路线不受影响、交付与解密链路。
 - [reference/word-acceptance.md](reference/word-acceptance.md) / [reference/excel-acceptance.md](reference/excel-acceptance.md) —— 各版本验收记录。
 - [reference/changelog.md](reference/changelog.md) —— **唯一版本历史（v1.1 至今）**；当前版本见文首「当前版本」与 frontmatter `version`。

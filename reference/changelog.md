@@ -4,6 +4,14 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.41（2026-11-08）**：**PPT 几何与段落两个长期 BUG 收口**——写文字不再压扁文本框、`\n` 变成真段落，`text -Items` 的失败也能定位到条目。复测同一批「简单任务」：中位 **22 步 / 6.2 min**（v1.39 基线 41.5 步 / 10.6 min，**−47% / −42%**），读 helper 源码 **0 次**（原中位 5.5 次、单次可达 14 步）。真机回归 `tests\ppt\run_v141.ps1` **40/40 PASS**（新增 40 条断言），`run_v140` 59/59、`run_v139` 35/35、`run_check` 全过。
+
+- **修 BUG：写文字不再压扁文本框几何**：`textbox`、`text -Items`、`shape -Action add -Text`、`replace`、`format` 在写文字/改字体前先关掉 WPS 的「按文字缩放文本框」（`TextFrame.AutoSize=0`），写完把 `Left/Top/Width/Height` 原样回写。实测 `textbox -H 48` 回读 **48**（旧 31.5）；`format` 一个 330 pt 的框改完仍是 **330 pt**（旧塌成 85.6），`format` 返回的 `readBack` 新增 `h`。
+- **修 BUG：`\n` 现在是真段落**：`textbox -Text "line one\nline two\nline three"` 写出 3 个段落（`read` 回读 3 行、`needHeight` 按 3 行算 ≈72.8 而非 24）；`text -Items` 里 JSON 的 `"text":"alpha\nbeta"` 同样两段。⚠️ 各命令返回的 `textAfter` 仍是**单行摘要**（换行显示成空格），要证明多行以 `read` 的 `text` 为准。
+- **`text -Items` 全有或全无 + 错误可定位**：任一条的形状名不对则整批不落盘，错误形如 `item 2 of 2 (slide 5): no shape named "NoSuchShape 9" on that slide; read the slide to see shape names - no item was changed`（`BAD_ARGS`）——按这句话去 `read` 那一页，不要以为是命令本身坏了。
+- **`read` 字体三件套**：有文字的形状返回 `font`（中文字面，取不到才回落西文，**不再返回空串**）、`fontFarEast`、`fontLatin`；`format` 的 `readBack` 同时给出 `fontFarEast` 与 `h`（改字体后可直接比对高度没被压扁）。
+- **文档同步**：`SKILL.md` 的 `version`/「当前版本」改 v1.41，PPT JSON 速查卡补「`\n` 是段落、`textAfter` 别用来判多行」「`text -Items` 原子性 + 错误定位」「`read` 可看 `font`/`fontFarEast`」，参数写法 blockquote 补 `-Bold $true` 坑；[reference/ppt-json.md](ppt-json.md) §3/§5/§10/§12 同步 `textAfter` 口径、字体三件套与 read 键表。
+
 **版本 v1.40（2026-11-08）**：**PPT 简单任务提效——参数可知、噪声归零**。起因：6 次「简单任务」试点审计（3 类任务 ×2 次，全新子代理，同一份 8 页中文汇报稿）实测 **23/40/41/42/52/58 步（中位 41.5）、墙钟 4.0–13.0 min（中位 10.6）**，而目标是 4–8 步；墙钟 **53–87%（中位 74%）** 消耗在步与步之间等模型，真正改稿只要 **1–3 条命令**。⇒ 唯一杠杆是压步数。三个空转源与对应修法：**读 C# 源码找参数**（单次 0–14 步，中位 9）→ JSON 速查卡 + `read` 回读；**自证过重**（render + 逐页看图 + check + diff + 关掉重开比像素，8–18 步）→ 验收收敛；**环境摸索**（app 名写成 `powerpoint`、自己解 pptx zip 探密文、System.Drawing 扫像素、临时找解密脚本）→ 环境硬规矩。
 
 - **修 BUG：`shape -Fill` 在 WPS 无效（v1.1–v1.39 一直存在）**：旧顺序先设填充色再调 `Fill.Solid()`，WPS 上 `Solid()` 会把颜色重置为白 ⇒ 色块"画上了但没颜色"。`shape -Action add` 与 `format` 两处统一改成**先 `Fill.Solid()`、再设 `ForeColor.RGB`**（`scripts/helper/ppt/WppHelper.cs` 约 2006/2031 行）。验收：`shape -Action add -Type rect -Fill "#EDA103"` 后同页 `read` 的该形状 `fill == "#EDA103"`。
