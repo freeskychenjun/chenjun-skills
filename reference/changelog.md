@@ -4,6 +4,16 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.40（2026-11-08）**：**PPT 简单任务提效——参数可知、噪声归零**。起因：6 次「简单任务」试点审计（3 类任务 ×2 次，全新子代理，同一份 8 页中文汇报稿）实测 **23/40/41/42/52/58 步（中位 41.5）、墙钟 4.0–13.0 min（中位 10.6）**，而目标是 4–8 步；墙钟 **53–87%（中位 74%）** 消耗在步与步之间等模型，真正改稿只要 **1–3 条命令**。⇒ 唯一杠杆是压步数。三个空转源与对应修法：**读 C# 源码找参数**（单次 0–14 步，中位 9）→ JSON 速查卡 + `read` 回读；**自证过重**（render + 逐页看图 + check + diff + 关掉重开比像素，8–18 步）→ 验收收敛；**环境摸索**（app 名写成 `powerpoint`、自己解 pptx zip 探密文、System.Drawing 扫像素、临时找解密脚本）→ 环境硬规矩。
+
+- **修 BUG：`shape -Fill` 在 WPS 无效（v1.1–v1.39 一直存在）**：旧顺序先设填充色再调 `Fill.Solid()`，WPS 上 `Solid()` 会把颜色重置为白 ⇒ 色块"画上了但没颜色"。`shape -Action add` 与 `format` 两处统一改成**先 `Fill.Solid()`、再设 `ForeColor.RGB`**（`scripts/helper/ppt/WppHelper.cs` 约 2006/2031 行）。验收：`shape -Action add -Type rect -Fill "#EDA103"` 后同页 `read` 的该形状 `fill == "#EDA103"`。
+- **修 BUG：`shape -Type line` 不再静默画成椭圆**：旧实现把 `line`/`直线` 映射到 `msoShapeOval`（9），调用方以为画了分隔线、实际得到椭圆。现在直接 `BAD_ARGS`，并给出可用写法：`-Type rect` + 小 `-H`（例 `-Type rect -L 80 -T 200 -W 800 -H 3 -Fill #EDA103`）。
+- **`read` 新增回读字段（一次 read 验收配色/字体）**：每个 shape 增加 `fill`（`#RRGGBB`，无填充/透明为 `null`）、`font`（中文字体名 `NameFarEast`，无文字形状无该键）、`size`（pt；无文字形状无该键，混排时 WPS 给的是**首 run 字号**，不代表每一行）。⇒ 验配色/字体不用再解包 XML、扫像素、用 python 读 pptx（落盘密文）。配合去白 BUG 修复，`-Fill` 改完一条 `read` 即可判定。
+- **`check` 噪声：手摆文本框页码不再误报**：手工文本框写的页码（形如「3」、位于页面下缘 ≥75% 高度、1–3 位纯数字、非图片非占位符）不再被按正文判 `fontsize` 违规，并视为「可见页码」满足 `pagenum` 规则（封面有手摆页码同样算数）。实测同一份稿 **major 15 → 1**，不必再 `-Config '{"suppress":[{"rule":"pagenum"}]}'`。
+- **`theme -Apply` 不再和手排页码打架**：`-Apply` 逐页刷配色/字体并补页脚时，**页面上已经有手摆页码（底部纯数字文本框）的页就保留它、只给缺页码的页补**（`AddFooter` 先判 `HasHandPageNumberText`），返回新增 `applied.pageNumbersKept`（保留的页数）。⇒ 手排过页码的稿可以放心 `-Apply`，不会叠出两层页码（实测 9 页稿、8 页手摆页码 → `pageNumbersKept:7`、`footers:1`）。
+- **文档**：新增 [reference/ppt-json.md](ppt-json.md)（**PPT JSON 速查卡**：`batch` 外层、`image`、`textbox`、`shape -Action add`、`text -Items`、`format`、`slide -Preset split|gallery`、`slide -Action dup`、`save`/`close` 的可照抄 JSON + 命令行 + 返回判据，附 5 条常见组合与「一次 read 验收」）；`SKILL.md` 新增三节——「先看速查卡、别读源码」「环境硬规矩（app 名 / 密文 / 配色检测）」「验收收敛（`check` 为主 + 最多 1 轮 `render`）」，并更新 `read`/`shape`/`check` 速查行与阅读导航。
+- **审计全文**：`docs/feedback/2026-11-08-ppt-simple-task-audit-pilot.md`（该目录不进发布包，仅本地引用）。
+
 **版本 v1.39（2026-11-08）**：**PPT 一次做对——三处返工源头 + 四处判断/精度问题收口**。来源：`docs/feedback/2026-11-05-ppt-photo-page-session.md`（一次"给汇报稿加一页照片页"的真实任务：22 页 / 54 min / ~78 个父代理步，其中 PPT 命令合计 <1.5 min——返工全花在判断与兜底上）。分 **P0×3 / P1×4 / P2×6**。
 
 - **P0-1 `textbox`：字体继承 / 内边距 / 溢出预判**：不给 `-Font` 时**不再落 WPS 宋体**，改继承该稿 DeckTheme 字体（同时写 `Font.Name` + `NameFarEast`，`font.inherited:true`）；内边距默认**归零**（旧版留 WPS 默认约 7.2 pt），新增 `-Margin <pt>`（`-1` 语义=保留 WPS 默认）；返回新增 `font{name,nameFarEast,size,inherited}`、`margins{l,t,r,b}`、`fits`、`needHeight`、`boxHeight`，`fits:false` 的 note 形如 `text needs about 120pt in a 24pt box - enlarge -H, drop -Size or shorten the text`。**验收**：不带 `-Font` 时 `font.nameFarEast == theme.font`（微软雅黑）、`margins` 全 0；超长文本 `fits:false` 且 `needHeight>boxHeight`；`-Font 等线` 时 `inherited:false`。

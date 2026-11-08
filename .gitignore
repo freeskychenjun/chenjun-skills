@@ -3,6 +3,7 @@ tests/word/out/
 tests/ppt/out/
 tests/ppt/out-check/
 tests/ppt/out-v139/
+tests/ppt/out-v140/
 tests/ppt/out.stale-*/
 __pycache__/
 *.tmp/

@@ -31,6 +31,7 @@ $includes = @(
     'reference\changelog.md',
     'reference\ppt-quirks.md',
     'reference\ppt-presets.md',
+    'reference\ppt-json.md',
     'reference\word-quirks.md',
     'reference\excel-quirks.md',
     'reference\workflows.md',

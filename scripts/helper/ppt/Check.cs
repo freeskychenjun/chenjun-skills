@@ -65,6 +65,7 @@ internal static partial class Program
         public int FillRgb;
         public int TextRgb = -1;
         public bool IsPicture;
+        public bool IsPageNumber;     // v1.40: a hand-placed "3" in the footer band
         public string Role = "body";  // title | body | footnote
     }
 
@@ -73,6 +74,7 @@ internal static partial class Program
         public int No;
         public List<ShapeProbe> Shapes = new List<ShapeProbe>();
         public bool SlideNumberVisible;
+        public bool HasHandPageNumber; // v1.40: deck draws its own page numbers with text boxes
         public int Chars;
         public bool HasPicture;
     }
@@ -106,7 +108,7 @@ internal static partial class Program
         {
             dynamic s = null;
             try { s = p.Slides.Item(k); } catch (Exception) { continue; }
-            deck.Add(ProbeSlide(s, k));
+            deck.Add(ProbeSlide(s, k, slideW, slideH));
         }
 
         List<object> issues = new List<object>();
@@ -157,11 +159,11 @@ internal static partial class Program
                     slide.Shapes.Count + " shapes on one slide (limit " + th.DensityShapes + ")", "group or drop the decorative shapes");
             if (isCover)
             {
-                if (slide.SlideNumberVisible)
+                if (slide.SlideNumberVisible || slide.HasHandPageNumber)
                     Add(issues, slide, null, "pagenum", SevMajor, only, minSeverity,
                         "the cover shows a slide number", "turn HeadersFooters.SlideNumber off on slide 1");
             }
-            else if (!slide.SlideNumberVisible)
+            else if (!slide.SlideNumberVisible && !slide.HasHandPageNumber)
                 Add(issues, slide, null, "pagenum", SevMajor, only, minSeverity,
                     "no visible slide number", "forward with theme -Apply, or set HeadersFooters.SlideNumber.Visible");
         }
@@ -333,6 +335,7 @@ internal static partial class Program
     private static string FontSizeDetail(ShapeProbe sh, RuleThresholds th)
     {
         if (sh.Text.Trim().Length == 0 || sh.FontSize <= 0) return null;
+        if (sh.IsPageNumber) return null;   // v1.40: page numbers are furniture, not body text
         int floor = sh.Role == "title" ? th.TitleMin : sh.Role == "footnote" ? th.FootMin : th.BodyMin;
         if (sh.FontSize >= floor) return null;
         return R(sh.FontSize) + "pt " + sh.Role + " text (floor " + floor + "pt)";
@@ -469,7 +472,7 @@ internal static partial class Program
 
     // ---------------------------------------------------------------- probing
 
-    private static SlideProbe ProbeSlide(dynamic slide, int no)
+    private static SlideProbe ProbeSlide(dynamic slide, int no, double slideW, double slideH)
     {
         SlideProbe probe = new SlideProbe();
         probe.No = no;
@@ -484,6 +487,13 @@ internal static partial class Program
             try { sh = slide.Shapes.Item(i); } catch (Exception) { continue; }
             ShapeProbe sp = ProbeShape(sh, no, i);
             if (sp == null) continue;
+            // v1.40: a hand-placed "3" in the footer band is the deck's page number, not body text
+            if (IsHandPageNumber(sp, slideW, slideH))
+            {
+                sp.IsPageNumber = true;
+                sp.Role = "footnote";
+                probe.HasHandPageNumber = true;
+            }
             probe.Shapes.Add(sp);
             // Furniture must not make an otherwise blank slide look occupied: with the
             // slide number switched on WPS adds a numbered placeholder whose text is a
@@ -495,6 +505,20 @@ internal static partial class Program
             }
         }
         return probe;
+    }
+
+    /// <summary>v1.40: hand-built decks often draw the page number with a plain text box
+    /// ("3", 12pt, bottom right) instead of a slide-number placeholder. Treat those as
+    /// furniture so the fontsize and pagenum rules stop firing on every page.</summary>
+    private static bool IsHandPageNumber(ShapeProbe sh, double slideW, double slideH)
+    {
+        if (sh.IsPicture || sh.PhType != 0) return false;
+        string t = sh.Text.Trim();
+        if (t.Length == 0 || t.Length > 3) return false;
+        for (int i = 0; i < t.Length; i++)
+            if (t[i] < '0' || t[i] > '9') return false;
+        if (slideH <= 0) return false;
+        return sh.T >= slideH * 0.75;
     }
 
     private static ShapeProbe ProbeShape(dynamic sh, int slideNo, int index)

@@ -16,6 +16,8 @@
 
 **PPT 一次做对（v1.39）**：把"给汇报稿加一页照片页"那类返工的源头在文档/命令层收口——`textbox` 不给 `-Font` 时**继承本稿主题字体**（不再落宋体），内边距默认归零、可 `-Margin` 调，并直接返回 `fits`/`needHeight`/`boxHeight` 预判溢出；`notes` 读写备注支持空白版式（无 body 占位符时自动建幂等 `woc-notes` 文本框），不带 `-Text` 即只读；`theme -Detect` 按面积加权采样本稿**真实画面**配色（实测 `#053B58`/`#EDA103`，而非模板默认 `#1F4E79`/`#C99700`），再用 `theme -Set` 让新页与老页一致；`render` 默认 **2× 超采样**并返回 `smallestFont`/`artifactHint`（13 pt 小字的 1 px 亮边曾被误判成"文字阴影"，白花 12 min，`-NoSupersample` 可与 v1.38 逐字节对比）；`diff` 用页键对齐前插/删页（`summary.indexShift`，实测 286→2 条假改动）；`crop` 对 COM 裁切漂移 >2 pt 自动改 GDI+ 预裁换图，**像素级精确摆放请先预裁到目标比例再 `image -L -T -W -H`**；`check` 新增 `decor-outframe`（装饰性出血降 `info`，实测 12 条封面装饰圆 blocker→0，`-Strict` 回旧行为）；`woc.ps1` 内层参数绑定失败改为一行 `{"ok":false,"error":{"code":"BAD_ARGS",…,"argv":[…]}}` + `exit 2`。顺带破案的 WPS 硬事实：12.1 下 `Shape.IsPlaceholder` 经 late binding 恒 false，占位符类型只能读 `PlaceholderFormat.Type`。
 
+**PPT 简单任务提效（v1.40）**：一次 6 个简单任务的试点审计（中位 **41.5 步 / 10.6 min**，目标 4–8 步；**74% 墙钟在步与步之间等模型**）指出三个空转源，本版逐一对治——新增 [reference/ppt-json.md](reference/ppt-json.md) **PPT JSON 速查卡**（`batch` / `text -Items` / `format` / `slide -Items` 的完整 JSON「照抄就能跑」，别再 grep helper 的 C# 源码找参数）；`read` 的每个 shape 新增 `fill` / `font` / `size` 回读字段，**一次 read 就能验收配色与字体**（不用解包 XML、扫像素或 python 读 pptx）；`shape -Fill` 在 WPS 里被 `Solid()` 重置成白的 BUG 修好、`-Type line` 不再静默画成椭圆（改 `BAD_ARGS` 并提示用 `rect` + 2–4 pt 高做分隔线）；`check` 对手摆文本框页码不再误报 `pagenum`/`fontsize`（同一份稿 major 15→1）；`SKILL.md` 立下「先看速查卡，别读源码」「环境硬规矩（app 名 / 密文 / 配色检测）」「验收收敛（`check` 为主 + 最多 1 轮 `render`）」三节。
+
 **想验证"卡死是不是标记造成的"（v1.37）**：设 `WOC_HINT_OFF=1` 或建空文件 `%LOCALAPPDATA%\wps-office-cooperate\hint-off.txt`，三端就**只在文档内容区读写，完全不碰 WPS 的窗口标题/状态栏/可见性**（连自愈也停），读写命令照常可用；去掉即恢复。再设 `WOC_TRACE=1`（或 `trace-on.txt`）可把每次"写窗口/撤标记/自愈"记进 `trace-<app>.log`（毫秒时间戳）。实测对照：**零 helper 进程时双击打开 xlsx 也会让 `wps.exe` 崩在 `kprometheus.dll_unloaded`**（WPS 自身打开交接缺陷）；带标记关闭/撤标记实测 30–687 ms、0 崩溃——所以"关闭慢/重开空白"更可能来自 WPS 自身 + 脏文档关闭被晾住造成的僵尸窗口（`workbooks:[]` 但窗口还显示文件名 ⇒ 结束 `wps.exe` 重开）。
 
 v1.0 由 `wps-word-cooperate`（v0.8）与 `wps-excel-cooperate`（v0.6）于 2026-10-25 合并而成。原 Word 版曾托管在合集 [my-doc-skills](https://github.com/freeskychenjun/my-doc-skills)，合并后该目录已移除，此处为唯一维护位置。
@@ -54,7 +56,7 @@ scripts/excel.ps1      Excel 入口（原 et.ps1）
 scripts/tasks.ps1      多任务协作辅助：split / merge / plan / selftest（并行规划、合并写回）
 scripts/helper/word/   Word helper C# 源码（编译缓存按哈希）
 scripts/helper/excel/  Excel helper C# 源码
-reference/             workflows / multi-task / quirks / presets / changelog / encryption / acceptance
+reference/             workflows / multi-task / quirks / presets / ppt-json / changelog / encryption / acceptance
 tests/                 回归测试（run_all.ps1 两层 runner；不随包分发）
 publish.ps1            发布到部署目录（不带 tests/docs/tools）
 ```

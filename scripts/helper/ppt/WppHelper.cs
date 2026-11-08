@@ -836,6 +836,21 @@ internal static partial class Program
         string text = ShapeText(sh);
         if (text.Length > textLimit) text = text.Substring(0, textLimit) + "...";
         d["text"] = text.Replace("\r", "\n");
+        // v1.40: one read now answers "what colour / what font is this shape", so a caller no
+        // longer has to unpack the pptx or sample pixels to verify styling.
+        object fillRgb = null;
+        try
+        {
+            if ((int)sh.Fill.Visible != 0) fillRgb = TryGet(() => (object)sh.Fill.ForeColor.RGB, null);
+        }
+        catch (Exception) { fillRgb = null; }
+        d["fill"] = fillRgb == null ? null : DeckTheme.Hex(Convert.ToInt32(fillRgb, CultureInfo.InvariantCulture));
+        if (text.Length > 0)
+        {
+            d["font"] = Convert.ToString(TryGet(() => (object)sh.TextFrame.TextRange.Font.NameFarEast, null), CultureInfo.InvariantCulture);
+            double fs = Convert.ToDouble(TryGet(() => (object)sh.TextFrame.TextRange.Font.Size, (object)0.0), CultureInfo.InvariantCulture);
+            d["size"] = fs > 0 && fs < 4000 ? (object)Math.Round(fs, 1) : null;
+        }
         return d;
     }
 
@@ -1979,7 +1994,8 @@ internal static partial class Program
         if (type == "rect" || type == "\u77e9\u5f62") auto = 1;                 // msoShapeRectangle
         else if (type == "roundrect" || type == "\u5706\u89d2\u77e9\u5f62") auto = 5;  // msoShapeRoundedRectangle
         else if (type == "ellipse" || type == "\u692d\u5706" || type == "oval") auto = 9; // msoShapeOval
-        else if (type == "line" || type == "\u76f4\u7ebf") auto = 9; // handled below
+        else if (type == "line" || type == "\u76f4\u7ebf")
+            throw new Fail("BAD_ARGS", "there is no line shape: draw a divider with -Type rect and a small -H (2-4 pt), e.g. -Type rect -L 80 -T 200 -W 800 -H 3 -Fill #EDA103");
         else throw new Fail("BAD_ARGS", "unknown shape type \"" + type + "\"; use rect|roundrect|ellipse");
 
         double W = Convert.ToDouble(TryGet(() => (object)p.PageSetup.SlideWidth, (object)960.0), CultureInfo.InvariantCulture);
@@ -1987,7 +2003,7 @@ internal static partial class Program
         double l = a.Dbl("l", W * 0.35), t = a.Dbl("t", H * 0.4), w = a.Dbl("w", W * 0.3), h = a.Dbl("h", H * 0.2);
         dynamic shp = slide.Shapes.AddShape(auto, (float)l, (float)t, (float)w, (float)h);
         string fill = a.Str("fill", null), line = a.Str("line", null);
-        if (fill != null) { try { shp.Fill.ForeColor.RGB = ColorOf(fill, 0xFFFFFF); shp.Fill.Solid(); } catch (Exception) { } }
+        if (fill != null) { try { shp.Fill.Solid(); shp.Fill.ForeColor.RGB = ColorOf(fill, 0xFFFFFF); } catch (Exception) { } }   // v1.40: Solid() last resets the colour to white on WPS, so turn the fill on first
         if (line != null) { try { shp.Line.ForeColor.RGB = ColorOf(line, 0); } catch (Exception) { } }
         string text = a.Str("text", null);
         if (text != null)
@@ -2012,7 +2028,7 @@ internal static partial class Program
         if (text.Length == 0) throw new Fail("BAD_ARGS", "that shape has no text; format only works on text shapes (use textbox first)");
         ApplyFont(sh.TextFrame.TextRange, a);
         string fill = a.Str("fill", null);
-        if (fill != null) { try { sh.Fill.ForeColor.RGB = ColorOf(fill, 0xFFFFFF); sh.Fill.Solid(); } catch (Exception) { } }
+        if (fill != null) { try { sh.Fill.Solid(); sh.Fill.ForeColor.RGB = ColorOf(fill, 0xFFFFFF); } catch (Exception) { } }   // v1.40: same order fix as shape add
         return new Dictionary<string, object> {
             { "slide", a.Int("slide", 0) },
             { "shape", Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture) },
@@ -3014,17 +3030,26 @@ internal static partial class Program
         int n = 0;
         try { n = (int)p.Slides.Count; }
         catch (Exception) { }
-        int styled = 0, footers = 0;
+        int styled = 0, footers = 0, kept = 0;
+        double pw = 960, phh = 540;
+        try
+        {
+            pw = Convert.ToDouble(p.PageSetup.SlideWidth, CultureInfo.InvariantCulture);
+            phh = Convert.ToDouble(p.PageSetup.SlideHeight, CultureInfo.InvariantCulture);
+        }
+        catch (Exception) { }
         for (int k = 1; k <= n; k++)
         {
             dynamic s = p.Slides.Item(k);
             styled += ApplyThemeToSlide(s, th, k);
             footers += AddFooter(s, th, k, k == 1);
+            if (k > 1 && th.PageNumber && HasHandPageNumberText(s, pw, phh)) kept++;
         }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["slides"] = n;
         r["restyledShapes"] = styled;
         r["footers"] = footers;
+        r["pageNumbersKept"] = kept;
         return r;
     }
 
@@ -3104,6 +3129,33 @@ internal static partial class Program
         return done;
     }
 
+    /// <summary>v1.40: a deck that already carries its own page numbers (a small digit text box in
+    /// the bottom band, the way most Chinese report decks do it) must not get a second one from
+    /// -Apply. Detected the same way the check rule detects it.</summary>
+    private static bool HasHandPageNumberText(dynamic slide, double W, double H)
+    {
+        int count = 0;
+        try { count = (int)slide.Shapes.Count; }
+        catch (Exception) { }
+        for (int k = 1; k <= count; k++)
+        {
+            dynamic sh = null;
+            try { sh = slide.Shapes.Item(k); }
+            catch (Exception) { continue; }
+            string name = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
+            if (name == "pageNo" || name == "footer") continue;
+            if (PlaceholderTypeOf(sh) == 13) return true; // native slide-number placeholder
+            string t = ShapeText(sh).Trim();
+            if (t.Length == 0 || t.Length > 3) continue;
+            bool digits = true;
+            foreach (char c in t) { if (c < '0' || c > '9') { digits = false; break; } }
+            if (!digits) continue;
+            double top = Convert.ToDouble(TryGet(() => (object)sh.Top, (object)0.0), CultureInfo.InvariantCulture);
+            if (top >= H * 0.75) return true;
+        }
+        return false;
+    }
+
     /// <summary>Bottom footer line + page number (skipped on the cover when the theme says so).</summary>
     private static int AddFooter(dynamic slide, DeckTheme th, int index, bool isCover)
     {
@@ -3151,7 +3203,7 @@ internal static partial class Program
             }
             catch (Exception) { }
         }
-        if (th.PageNumber)
+        if (th.PageNumber && !HasHandPageNumberText(slide, W, H))
         {
             try
             {
