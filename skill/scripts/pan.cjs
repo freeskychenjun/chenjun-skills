@@ -167,7 +167,11 @@ const MAGIC = (head) => {
   const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
   const isZip = head[0] === 0x50 && head[1] === 0x4b;
   const isPdf = head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46;
-  return { h, ok: isJpeg || isPng || isZip || isPdf, isJpeg, isPng, isZip, isPdf };
+  // OLE2 复合文档（D0 CF 11 E0 A1 B1 1A E1）：老版 .doc/.xls/.ppt/.msi 的标准签名。
+  // 实测教训：下载 .doc 时大小完全一致，却因白名单缺 OLE2 被误判「校验未通过」（退出码 6）。
+  const isOle2 = head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0;
+  const ok = isJpeg || isPng || isZip || isPdf || isOle2;
+  return { h, ok, isJpeg, isPng, isZip, isPdf, isOle2 };
 };
 
 // ---------------- 下载 ----------------
@@ -213,7 +217,7 @@ const downloadFile = async (ctx, page, kw, destDir, opts = {}) => {
   const m = MAGIC(fs.readFileSync(dest).subarray(0, 4));
   log(`已保存: ${dest}`);
   log(`  大小 ${st.size} / 期望 ${meta.size} → 一致=${st.size === meta.size}`);
-  log(`  魔数 ${m.h} → JPEG=${m.isJpeg} PNG=${m.isPng} ZIP=${m.isZip} PDF=${m.isPdf}`);
+  log(`  魔数 ${m.h} → JPEG=${m.isJpeg} PNG=${m.isPng} ZIP=${m.isZip} PDF=${m.isPdf} OLE2=${m.isOle2}`);
   if (st.size !== meta.size || !m.ok) { log('!! 校验未通过（可能下到错误页或文件被截断）'); return { dest, ok: false }; }
   log('✔ 校验通过');
   return { dest, ok: true, size: st.size };
