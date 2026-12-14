@@ -48,8 +48,13 @@ class BadSampleTest(unittest.TestCase):
     def test_missing_viewport(self):
         self.assertCode(re.sub(r'<meta name="viewport"[^>]*>', "", good_html()), "NO_VIEWPORT")
 
-    def test_missing_author_meta(self):
-        self.assertCode(good_html().replace('data-meta="author"', 'data-x="author"'), "NO_META")
+    def test_author_meta_is_optional(self):
+        # 页脚不再强制署名：作者字段可有可无，缺了不报错
+        self.assertNotIn("NO_META", codes(c.check(good_html().replace('data-meta="author"', 'data-x="author"'))))
+
+    def test_dangling_author_label_is_flagged(self):
+        # 留了「编制」字样却删掉作者字段 = 空的编制单位，必须抓到
+        self.assertCode(good_html().replace('<span data-meta="author">陈鋆</span>', ""), "DANGLING_AUTHOR")
 
     def test_video_data_uri(self):
         self.assertCode(good_html().replace("</body>", '<video src="data:video/mp4;base64,AAAA"></video></body>'), "VIDEO_DATA_URI")
@@ -75,6 +80,31 @@ class BadSampleTest(unittest.TestCase):
     def test_video_size_limit(self):
         html = good_html().replace("</body>", '<script type="application/base64" id="v-demo" data-mime="video/mp4">QUJD</script></body>')
         self.assertCode(html, "SIZE_VIDEO", max_video_mb=0.000001)
+
+    def test_media_total_size_limit(self):
+        tags = "".join('<script type="application/base64" id="v%d" data-mime="video/mp4">QUJD</script>' % i
+                       for i in range(2))
+        html = good_html().replace("</body>", tags + "</body>")
+        self.assertCode(html, "SIZE_MEDIA_TOTAL", max_media_mb=0.000001)
+
+    def test_image_size_limit(self):
+        html = good_html().replace("</body>", '<script type="application/base64" id="img-x" data-mime="image/png">QUJD</script></body>')
+        self.assertCode(html, "SIZE_IMAGE", max_image_mb=0.000001)
+
+    def test_audio_size_limit(self):
+        html = good_html().replace("</body>", '<script type="application/base64" id="a-x" data-mime="audio/mpeg">QUJD</script></body>')
+        self.assertCode(html, "SIZE_AUDIO", max_audio_mb=0.000001)
+
+    def test_data_size_limit(self):
+        self.assertCode(good_html(), "SIZE_DATA", max_data_mb=0.000001)
+
+    def test_css_import_is_an_external_link(self):
+        html = good_html().replace("</head>", "<style>@import url('https://x.example/a.css');</style></head>")
+        self.assertCode(html, "EXT_LINK")
+
+    def test_external_srcset_is_caught(self):
+        html = good_html().replace("</body>", '<img src="x.png" srcset="https://x.example/a.png 1x"></body>')
+        self.assertCode(html, "EXT_LINK")
 
     def test_shell_not_hidden(self):
         self.assertCode(good_html().replace('<header class="hd" hidden>', '<header class="hd">'), "NO_HIDDEN_SHELL")
@@ -167,6 +197,10 @@ class GcjGuardTest(unittest.TestCase):
 
     def test_converted_geojson_is_fine(self):
         self.assertNotIn("GCJ_RAW_GEOMETRY", codes(c.check(self.build_with("L.geoJSON(toGCJ(P.geo), {}); "))))
+
+    def test_converted_variable_is_fine(self):
+        code = "var g = toGCJ(P.geo); L.geoJSON(g, {}); "
+        self.assertNotIn("GCJ_RAW_GEOMETRY", codes(c.check(self.build_with(code))))
 
     def test_raw_polygon_and_polyline_warned(self):
         for call in ["L.polygon(pts).addTo(m); ", "L.polyline(pts).addTo(m); "]:

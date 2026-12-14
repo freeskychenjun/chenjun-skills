@@ -2,6 +2,7 @@
 """单文件 HTML 静态自检。任一 ERROR → 退出码 1。
 
 用法：python check_single_html.py 文件.html [--max-file-mb 30] [--max-video-mb 15]
+      [--max-media-mb 20] [--max-data-mb 1] [--max-image-mb 3] [--max-audio-mb 10]
 """
 import argparse, pathlib, re, sys
 from collections import namedtuple
@@ -13,6 +14,48 @@ BUSINESS = re.compile(r"<script>\s*(\(function|/\*|'use strict'|\"use strict\")"
 
 JS_KEYWORDS = {"return", "typeof", "case", "in", "of", "new", "delete", "void", "do", "else", "instanceof", "yield", "await", "throw"}
 VENDOR = pathlib.Path(__file__).resolve().parent.parent / "vendor"
+ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
+
+
+def _parse_template(js: str, start: int):
+    """从 start（开反引号之后）扫到模板结束，返回 (${...} 表达式原文列表, 结束位置)。"""
+    pieces, j, n = [], start, len(js)
+    while j < n:
+        ch = js[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "`":
+            return pieces, j + 1
+        if ch == "$" and js.startswith("${", j):
+            k, depth = j + 2, 1
+            while k < n and depth:
+                c = js[k]
+                if c in "'\"":
+                    q = c; k += 1
+                    while k < n and js[k] != q:
+                        k += 2 if js[k] == "\\" else 1
+                    k += 1
+                elif c == "`":
+                    _, k = _parse_template(js, k + 1)
+                elif c == "/" and js.startswith("//", k):
+                    nl = js.find("\n", k); k = n if nl < 0 else nl
+                elif c == "/" and js.startswith("/*", k):
+                    e = js.find("*/", k + 2); k = n if e < 0 else e + 2
+                elif c == "{":
+                    depth += 1; k += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                    k += 1
+                else:
+                    k += 1
+            pieces.append(js[j + 2:k])
+            j = k + 1
+            continue
+        j += 1
+    return pieces, n
 
 
 def js_split(js: str):
@@ -28,10 +71,13 @@ def js_split(js: str):
                 j += 2 if js[j] == "\\" else 1
             out.append('""'); i = min(j + 1, n); prev = "operand"; continue
         if ch == "`":
-            j = i + 1
-            while j < n and js[j] != "`":
-                j += 2 if js[j] == "\\" else 1
-            out.append('""'); i = min(j + 1, n); prev = "operand"; continue
+            pieces, j = _parse_template(js, i + 1)
+            out.append('""')
+            for piece in pieces:      # 模板里的 ${...} 表达式照常检查
+                sub_code, sub_regexes = js_split(piece)
+                out.append("(" + sub_code + ")")
+                regexes.extend(sub_regexes)
+            i = j; prev = "operand"; continue
         if ch == "/":
             if js.startswith("//", i):
                 j = js.find("\n", i); j = n if j < 0 else j; out.append(" "); i = j; continue
@@ -88,7 +134,9 @@ def _business_scripts(html: str):
     return out
 
 
-def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
+def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15,
+          max_media_mb: float = 20, max_data_mb: float = 1,
+          max_image_mb: float = 3, max_audio_mb: float = 10):
     issues = []
     size = len(html.encode("utf-8"))
     # 外链：script[src]、资源元素 src/href、CSS url()
@@ -97,7 +145,11 @@ def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
     no_script = SCRIPT_BLOCK.sub("", html)
     for m in re.finditer(r'<(img|link|iframe|video|audio|source|embed|object)\b[^>]*\s(?:src|href|data)=["\']https?://[^"\']+', no_script):
         issues.append(Issue("ERROR", "EXT_LINK", f"外部资源: {m.group(0)[:80]}"))
+    for m in re.finditer(r'<(?:img|source|video|audio|embed|object|iframe)\b[^>]*\s(?:srcset|poster)=["\'][^"\']*https?://', no_script, re.I):
+        issues.append(Issue("ERROR", "EXT_LINK", f"外部资源: {m.group(0)[:80]}"))
     for m in re.finditer(r"""\(\s*['"]?https?://[^)"'\s]+""", no_script):
+        issues.append(Issue("ERROR", "EXT_LINK", f"CSS 外链: {m.group(0)[:80]}"))
+    for m in re.finditer(r'@import\s+(?:url\(\s*)?["\']?https?://[^"\')\s;]+', no_script, re.I):
         issues.append(Issue("ERROR", "EXT_LINK", f"CSS 外链: {m.group(0)[:80]}"))
     for m in re.finditer(r'<a\b[^>]*\shref=["\']https?://[^"\']+', no_script):
         issues.append(Issue("WARN", "EXT_LINK", f"文本外链（微信内点击会跳走）: {m.group(0)[:80]}"))
@@ -110,7 +162,7 @@ def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
     # 基本标记
     if 'name="viewport"' not in html:
         issues.append(Issue("ERROR", "NO_VIEWPORT", "缺少 viewport meta"))
-    for key in ("author", "version", "date"):
+    for key in ("version", "date"):
         if f'data-meta="{key}"' not in html:
             issues.append(Issue("ERROR", "NO_META", f"页脚缺少 data-meta=\"{key}\""))
     titles = re.findall(r"<title>(.*?)</title>", html, re.S)
@@ -118,12 +170,15 @@ def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
         issues.append(Issue("ERROR", "NO_META", "缺少 <title>"))
     elif not titles[0].strip():
         issues.append(Issue("ERROR", "NO_META", "<title> 为空"))
+    # 作者（编制单位）不展示在页脚：字段可有可无，但写了就不能是空的
     for key in ("author", "version", "date"):
         if re.search(rf'data-meta="{key}">\s*<', html):
             issues.append(Issue("ERROR", "NONEMPTY_META", f"data-meta=\"{key}\" 的内容为空"))
     footer = re.search(r'<footer\b.*?</footer>', html, re.S)
     if footer and re.search(r"在此写明|在此填写|\bTODO\b|\bTBD\b|XXX", footer.group(0)):
         issues.append(Issue("ERROR", "PLACEHOLDER_TEXT", "页脚仍有占位文案（在此写明 / TODO 等）"))
+    if footer and "编制" in footer.group(0) and 'data-meta="author"' not in footer.group(0):
+        issues.append(Issue("ERROR", "DANGLING_AUTHOR", "页脚有「编制」字样却没有作者字段（data-meta=\"author\"），会显示一个空的编制单位"))
     for js in _business_scripts(html):
         code = _strip_strings(js)
         if re.search(r"\becharts\s*\.", code) and _fingerprint("echarts/echarts.min.js") and _fingerprint("echarts/echarts.min.js") not in re.sub(r"\s+", "", html):
@@ -138,10 +193,28 @@ def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
     # 高德底图是 GCJ-02：直接把原始几何喂给 Leaflet 的绘制入口，多半漏了转换（偏差约 500–700 m）
     for js in _business_scripts(html):
         code = _strip_strings(js)
-        for m in re.finditer(r"\bL\.(geoJSON|polygon|polyline)\s*\(\s*([^)]{0,60})", code):
-            arg = m.group(2).strip()
-            if arg and not re.match(r"^(toGCJ|wgs2gcj)\s*\(", arg):
-                issues.append(Issue("WARN", "GCJ_RAW_GEOMETRY", f"L.{m.group(1)}({arg.split(',')[0][:40]}…) 未经 toGCJ/wgs2gcj：高德是 GCJ-02，原始 WGS84 几何会偏 500–700 m"))
+        converted = set(re.findall(r"\b([A-Za-z_$][\w$]*)\s*=\s*(?:toGCJ|wgs2gcj)\s*\(", code))
+        for m in re.finditer(r"\bL\.(geoJSON|polygon|polyline)\s*\(", code):
+            k, depth = m.end(), 1
+            while k < len(code):
+                c = code[k]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif c == "," and depth == 1:
+                    break
+                k += 1
+            arg = code[m.end():k].strip()
+            if not arg:
+                continue
+            if re.search(r"\b(?:toGCJ|wgs2gcj)\s*\(", arg):
+                continue
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", arg) and arg in converted:
+                continue
+            issues.append(Issue("WARN", "GCJ_RAW_GEOMETRY", f"L.{m.group(1)}({arg[:40]}…) 未经 toGCJ/wgs2gcj：高德是 GCJ-02，原始 WGS84 几何会偏 500–700 m"))
     # 视频用法
     for m in re.finditer(r"<video\b[^>]*>", html):
         tag = m.group(0)
@@ -178,10 +251,27 @@ def check(html: str, max_file_mb: float = 30, max_video_mb: float = 15):
     # 体积
     if size > max_file_mb * 1e6:
         issues.append(Issue("ERROR", "SIZE_FILE", f"文件 {size/1e6:.2f} MB 超过上限 {max_file_mb} MB"))
-    for m in re.finditer(r'<script type="application/base64" id="([^"]+)" data-mime="(video/[^"]+)"[^>]*>([A-Za-z0-9+/=]+)</script>', html):
-        raw = len(m.group(3)) * 3 / 4
-        if raw > max_video_mb * 1e6:
-            issues.append(Issue("ERROR", "SIZE_VIDEO", f"视频 {m.group(1)} 解码后约 {raw/1e6:.2f} MB 超过上限 {max_video_mb} MB（手机内存）"))
+    total_media = 0
+    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S):
+        attrs = m.group(1)
+        if 'type="application/base64"' not in attrs:
+            continue
+        amap = dict(ATTR_RE.findall(attrs))
+        mid, mime = amap.get("id", "?"), amap.get("data-mime", "")
+        raw = len(re.sub(r"\s+", "", m.group(2))) * 3 / 4
+        total_media += raw
+        if mime.startswith("video/") and raw > max_video_mb * 1e6:
+            issues.append(Issue("ERROR", "SIZE_VIDEO", f"视频 {mid} 解码后约 {raw/1e6:.2f} MB 超过上限 {max_video_mb} MB（手机内存）"))
+        elif mime.startswith("image/") and raw > max_image_mb * 1e6:
+            issues.append(Issue("ERROR", "SIZE_IMAGE", f"图片 {mid} 解码后约 {raw/1e6:.2f} MB 超过上限 {max_image_mb} MB（手机内存）"))
+        elif mime.startswith("audio/") and raw > max_audio_mb * 1e6:
+            issues.append(Issue("ERROR", "SIZE_AUDIO", f"音频 {mid} 解码后约 {raw/1e6:.2f} MB 超过上限 {max_audio_mb} MB（手机内存）"))
+    if total_media > max_media_mb * 1e6:
+        issues.append(Issue("ERROR", "SIZE_MEDIA_TOTAL", f"内嵌媒体合计解码后约 {total_media/1e6:.2f} MB 超过上限 {max_media_mb} MB（手机内存）"))
+    for m in re.finditer(r'<script\b[^>]*\bid=["\']payload["\'][^>]*>(.*?)</script>', html, re.S):
+        raw = len(m.group(1).encode("utf-8"))
+        if raw > max_data_mb * 1e6:
+            issues.append(Issue("ERROR", "SIZE_DATA", f"数据载荷约 {raw/1e6:.2f} MB 超过上限 {max_data_mb} MB（内联大表请裁到页面需要的一段）"))
     return issues
 
 
@@ -192,9 +282,11 @@ def main(argv=None) -> int:
         pass
     ap = argparse.ArgumentParser(description="单文件 HTML 静态自检")
     ap.add_argument("file"); ap.add_argument("--max-file-mb", type=float, default=30); ap.add_argument("--max-video-mb", type=float, default=15)
+    ap.add_argument("--max-media-mb", type=float, default=20); ap.add_argument("--max-data-mb", type=float, default=1)
+    ap.add_argument("--max-image-mb", type=float, default=3); ap.add_argument("--max-audio-mb", type=float, default=10)
     a = ap.parse_args(argv)
     html = pathlib.Path(a.file).read_text("utf-8")
-    issues = check(html, a.max_file_mb, a.max_video_mb)
+    issues = check(html, a.max_file_mb, a.max_video_mb, a.max_media_mb, a.max_data_mb, a.max_image_mb, a.max_audio_mb)
     errs = [i for i in issues if i.level == "ERROR"]; warns = [i for i in issues if i.level == "WARN"]
     for i in issues:
         print(f"  [{i.level}] {i.code}: {i.message}")

@@ -13,6 +13,8 @@
 
 输出到 --out：views.html、business.js、template.html；stdout 打印 JSON 摘要（含 media 列表，供 ship_report 组装 --media）。
 """
+from __future__ import annotations
+
 import argparse
 import html as html_mod
 import json
@@ -28,6 +30,8 @@ KINDS = ("kpi", "table", "chart", "map", "figure", "notes", "steps", "calc", "ra
 # notes.html 白名单：只允许排版标签，避免 agent 顺手写 <script>/<iframe>（单文件成果零外链）
 TAGS_OK = {"p", "br", "strong", "b", "em", "i", "u", "small", "ul", "ol", "li", "span", "code", "div", "dl", "dt", "dd", "h3", "h4", "table", "thead", "tbody", "tr", "th", "td"}
 ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+MEDIA_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+MIME_RE = re.compile(r"^(image|video|audio)/[A-Za-z0-9][A-Za-z0-9.+-]*$")
 TAG_RE = re.compile(r"<\s*(/?)\s*([a-zA-Z][\w-]*)")
 MEDIA_MIME = ("image/", "video/", "audio/")
 
@@ -82,8 +86,10 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
         if not isinstance(m, dict) or not m.get("id") or not m.get("path"):
             errs.append(f"media[{k}] 需要 id 与 path")
             continue
-        if not str(m.get("mime", "")).startswith(MEDIA_MIME):
-            errs.append(f"media[{k}]（{m['id']}）的 mime 必须是 image/ video/ audio/ 开头，收到 {m.get('mime')!r}")
+        if not MEDIA_ID_RE.match(str(m["id"])):
+            errs.append(f"media[{k}] 的 id「{m['id']}」只能包含字母、数字、下划线和连字符，且以字母开头")
+        if not MIME_RE.match(str(m.get("mime", ""))) or not str(m.get("mime", "")).startswith(MEDIA_MIME):
+            errs.append(f"media[{k}]（{m['id']}）的 mime 必须是合法的 image/ video/ audio/ 类型，收到 {m.get('mime')!r}")
         if m["id"] in media_decl:
             errs.append(f"media id「{m['id']}」重复")
         media_decl[m["id"]] = m
@@ -210,9 +216,13 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
                         errs.append(f"{loc}.points「{b['points']}」不是非空数组")
                     else:
                         lonk, latk = b.get("lonKey", "lon"), b.get("latKey", "lat")
-                        for k, p in enumerate(pts[:3]):
+                        for k, p in enumerate(pts):
                             if not isinstance(get(p, lonk), (int, float)) or not isinstance(get(p, latk), (int, float)):
                                 errs.append(f"{loc}.points[{k}] 缺少数值型 {lonk}/{latk}")
+                            else:
+                                lon, lat = get(p, lonk), get(p, latk)
+                                if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                                    errs.append(f"{loc}.points[{k}] 的经纬度超出范围（{lon}, {lat}）")
 
             elif kind == "figure":
                 mid = b.get("media")
@@ -231,6 +241,8 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
                     if m.group(2).lower() not in TAGS_OK:
                         errs.append(f"{loc}.html 含不允许的标签 <{m.group(2)}>（白名单：{' '.join(sorted(TAGS_OK))}）")
                         break
+                if re.search(r"<[^>]+\s(on[a-z]+\s*=|style\s*=)", h, re.I):
+                    errs.append(f"{loc}.html 不允许事件属性（on*）或 style 属性（白名单只放排版标签）")
                 if not h and not b.get("text"):
                     errs.append(f"{loc} 需要 html 或 text")
 
@@ -258,12 +270,14 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
                     for name in set(re.findall(r"[A-Za-z_$][\w$]*", str(o["formula"]))):
                         if name not in names:
                             errs.append(f"{loc}.outputs[{k}].formula 里的「{name}」不是 inputs 的 id（可用：{', '.join(sorted(names)) or '无'}）")
+                    bad_chars = sorted(set(re.sub(r"[A-Za-z0-9_$.\s+\-*/()]", "", str(o["formula"]))))
+                    if bad_chars:
+                        errs.append(f"{loc}.outputs[{k}].formula 含不支持的字符 {''.join(bad_chars)!r}（只支持 + - * / ( ) 与 inputs 的 id）")
 
-            if kind != "raw":
-                for v in _strings(b):
-                    if "</script" in v.lower() or "<!--" in v:
-                        errs.append(f"{loc} 的文本里不能出现 </script 或 <!--（会截断内联脚本）")
-                        break
+            for v in _strings(b):
+                if "</script" in v.lower() or "<!--" in v:
+                    errs.append(f"{loc} 的文本里不能出现 </script 或 <!--（会截断内联脚本）")
+                    break
     return errs, warns
 
 
@@ -379,7 +393,7 @@ def views_html(spec) -> str:
 
 # ---------------------------------------------------------------- 生成 business.js
 def _js(spec) -> str:
-    return json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(spec, ensure_ascii=False, separators=(",", ":")).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def business_js(spec, media_sel: dict) -> str:
@@ -387,7 +401,7 @@ def business_js(spec, media_sel: dict) -> str:
         "  /* 由 scripts/gen_views.py 从 views.json 生成；要改内容请改 views.json，不要改这里。",
         "     外壳已提供：$ $$ esc fmt nfmt b64blob bytes wgs2gcj toGCJ P HOOKS isMobile openDrawer closeDrawer；",
         "     BLOCKS 见 templates/blocks.js（视图块运行时）。ES2017：不用 ?. ?? #私有字段 lookbehind */",
-        "  var VIEWS = " + json.dumps([{"id": v["id"], "label": v["label"]} for v in spec["views"]], ensure_ascii=False) + ";",
+        "  var VIEWS = " + json.dumps([{"id": v["id"], "label": v["label"]} for v in spec["views"]], ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ";",
     ]
     if media_sel:
         lines.append("  /* MEDIA_SRC：媒体块 id → 目标元素 + MIME（进视图时才解码成 Blob URL） */")
@@ -423,7 +437,7 @@ def business_js(spec, media_sel: dict) -> str:
 
 # ---------------------------------------------------------------- 拼进骨架
 def apply_skeleton(skel: str, views: str, blocks_js: str, biz: str, footer: str | None = None,
-                   subtitle: str | None = None) -> str:
+                   subtitle: str | None = None, needed_libs=None) -> str:
     t, n1 = re.subn(r"(<!-- VIEWS:START -->).*?(<!-- VIEWS:END -->)",
                     lambda m: m.group(1) + "\n" + views + "\n" + m.group(2), skel, flags=re.S)
     t, n2 = re.subn(r"(/\* BUSINESS:START \*/\n).*?(/\* BUSINESS:END \*/)",
@@ -437,6 +451,14 @@ def apply_skeleton(skel: str, views: str, blocks_js: str, biz: str, footer: str 
     if subtitle:
         t = t.replace('<span data-meta="subtitle">单文件交互式成果</span>',
                       '<span data-meta="subtitle">' + esc(subtitle) + '</span>', 1)
+    if needed_libs is not None:
+        need_leaflet = "leaflet" in needed_libs
+        need_echarts = "echarts" in needed_libs
+        if not need_leaflet:
+            t = t.replace("<style>\n{{LEAFLET_CSS}}\n</style>\n", "", 1)
+            t = re.sub(r"^[ \t]*<script>\{\{LEAFLET_JS\}\}</script>\r?\n?", "", t, count=1, flags=re.M)
+        if not need_echarts:
+            t = re.sub(r"^[ \t]*<script>\{\{ECHARTS_JS\}\}</script>\r?\n?", "", t, count=1, flags=re.M)
     return t
 
 
@@ -463,7 +485,6 @@ def generate(spec_path, payload_path, out_dir, skeleton=SKELETON, blocks_js_path
             b["dom"] = dom_id(v["id"], i, b)   # 写进 SPEC，R() 按它取容器
             if b["type"] == "figure":
                 b["_media"] = list(media_decl.values())
-                media_sel[b["media"]] = (f"#f-{v['id']}-{i}", media_decl[b["media"]]["mime"])
             elif b["type"] == "calc":
                 b["_payload"] = payload   # 只给生成 HTML 用，_clean() 会剔掉
     vh = views_html(spec)
@@ -472,8 +493,16 @@ def generate(spec_path, payload_path, out_dir, skeleton=SKELETON, blocks_js_path
     blocks_js = pathlib.Path(blocks_js_path).read_text("utf-8")
     if "</script" in blocks_js.lower():
         raise SpecError("templates/blocks.js 里出现 </script，会截断内联脚本")
+    kinds = {b.get("type") for v in spec["views"] for b in v["blocks"] if isinstance(b, dict)}
+    needed = set()
+    if "chart" in kinds:
+        needed.add("echarts")
+    if "map" in kinds:
+        needed.add("leaflet")
+    if "raw" in kinds:          # raw 块可自带任意 JS/HTML，保守保留两个库
+        needed.update(("leaflet", "echarts"))
     tpl = apply_skeleton(skel, vh, blocks_js, biz, footer=footer or spec.get("footer"),
-                         subtitle=subtitle or spec.get("subtitle"))
+                         subtitle=subtitle or spec.get("subtitle"), needed_libs=needed)
     for bad in ("</script", "<!--"):
         if bad in biz:
             raise SpecError(f"生成的 business.js 里出现 {bad}（规格文本里有危险字符）")

@@ -13,7 +13,7 @@
 ## 为什么
 
 - **一个文件就是全部**：数据、代码、库、图片、音视频都在里面，没有外部依赖。发文件、发链接都行，对方不用装任何东西。
-- **AI 现写的网页质量靠运气**：这个项目把规范、静态自检、浏览器自动化验证做成三件套，让 AI 按规范生成的成果有**质量底线**——零外链、手机适配、微信预览降级、体积预算、页脚署名全部由脚本强制保证。
+- **AI 现写的网页质量靠运气**：这个项目把规范、静态自检、浏览器自动化验证做成三件套，让 AI 按规范生成的成果有**质量底线**——零外链、手机适配、微信预览降级、体积预算、页脚元信息（版本 / 日期 / 数据来源）全部由脚本强制保证。
 - **发文件 = 只读版，发链接 = 完整版**：微信/QQ 里直接点开 .html 文件会被当"文件预览"（不运行脚本），所以文件会显示一条"请用浏览器打开"的提醒；放到服务器/网盘发链接则完整交互。这是实测得出的分发规则，skill 已经内置处理。
 
 ## 特性
@@ -23,9 +23,9 @@
 - **微信 / QQ / 钉钉类 App 内置浏览器**自动识别并提示；文件预览模式下只显示纯 HTML 提醒
 - **渐进增强**：脚本没启动时外壳全部隐藏，只剩提醒；启动后地图/图表在首次进入视图时才初始化；打印前自动初始化全部视图
 - **数据与代码分离**：换数据只替换数据块并递增版本（`--update`），代码不动
-- **声明式规格（可选）**：视图写进 `views.json`（九种块），`gen_views.py` 生成模板并在生成期把每个字段路径对着 payload 校验一遍；不需要逐站抽屉这类自定义交互时，业务代码 0 行就能出成品
-- **两层自检**：`check_single_html.py`（外链、CSP、语法基线、体积、元信息、预览外壳…）+ `verify_single_html.py`（playwright 驱动 Edge：桌面/手机/微信/QQ/Q空间/深色/无脚本七类上下文，按视图截图拼成一张 `contact-sheet.jpg`，并断言画布尺寸、表格非空、触控尺寸、真实点击）
-- 体积预算：单段视频 ≤ 15 MB、媒体合计 ≤ 20 MB、整文件 ≤ 30 MB（手机内存）；视频以 Blob URL 播放，解码后释放 base64 文本
+- **声明式规格（可选）**：视图写进 `views.json`（九种块），`gen_views.py` 生成模板并在生成期把每个字段路径对着 payload 校验一遍（媒体 id/MIME、notes 白名单、calc 公式字符、地图点坐标范围也校验），并自动删掉未用到的库占位；不需要逐站抽屉这类自定义交互时，业务代码 0 行就能出成品
+- **两层自检**：`check_single_html.py`（外链 / `@import` / `srcset`、CSP、语法基线、分类体积预算、数据载荷、元信息、预览外壳…）+ `verify_single_html.py`（playwright 驱动 Edge：桌面/手机/微信/QQ/Q空间/深色/无脚本七类上下文，**每个上下文都检查全部视图**，按视图截图拼成一张 `contact-sheet.jpg`，并断言画布尺寸、表格非空、每视图触控尺寸、真实点击、抽屉内返回按钮、桌面 hash 深链）
+- 体积预算：单张图片 ≤ 3 MB、单段音频 ≤ 10 MB、单段视频 ≤ 15 MB、媒体合计 ≤ 20 MB、数据 ≤ 1 MB、整文件 ≤ 30 MB（手机内存）；视频以 Blob URL 播放，解码后释放 base64 文本；`check` 的六项上限均可用 `--max-*-mb` 覆盖
 
 ## 快速开始
 
@@ -42,7 +42,7 @@ AI 会按 [`SKILL.md`](SKILL.md) 的流程：读数据 → 复制骨架 `templat
 ```bash
 # 一条命令：组装 → 自检 → 浏览器验证 → 中文报告（体积、ERROR/WARN、失败项修复建议、拼图、耗时）
 python scripts/ship_report.py --template template.html --payload data.json --geo rivers.geojson \
-    --media img-x=map.webp --media v-x=video.mp4 --title "成果名" --version 0.1 --author "作者" --out dist
+    --media img-x=map.webp --media v-x=video.mp4 --title "成果名" --version 0.1 --out dist
 
 # 反复微调：起一次常驻服务（浏览器与页面解析只付一次钱），之后每轮加 --use
 python scripts/ship_report.py --serve 8791          # 后台跑
@@ -50,7 +50,7 @@ python scripts/ship_report.py ... --out dist --fast --use 8791
 
 # 分步用法
 python scripts/build_single_html.py --template template.html --payload data.json --geo rivers.geojson \
-    --media img-x=map.webp --media v-x=video.mp4 --title "成果名" --version 0.1 --author "作者" --out dist
+    --media img-x=map.webp --media v-x=video.mp4 --title "成果名" --version 0.1 --out dist
 
 # 静态自检（ERROR 必须为 0）
 python scripts/check_single_html.py dist/成果名_v0.1_20260101.html
@@ -64,7 +64,7 @@ python scripts/build_single_html.py --update 旧.html --payload 新.json --bump 
 # 声明式规格：视图写进 views.json（九种块），业务代码 0 行
 python scripts/gen_views.py --spec views.json --payload data.json --out build/spec        # 生成 + 校验
 python scripts/ship_report.py --spec views.json --payload data.json \
-    --title "成果名" --version 0.1 --author "作者" --out dist                            # 一条命令出成品
+    --title "成果名" --version 0.1 --out dist                                      # 一条命令出成品
 ```
 
 依赖：Python 3.8+（标准库）；`verify` 需要 `pip install playwright` 和本机 Edge。

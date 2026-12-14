@@ -61,6 +61,26 @@ class BuildTest(unittest.TestCase):
         self.assertRegex(html, r'<script type="application/base64" id="img-map" data-mime="image/webp">[A-Za-z0-9+/=]+</script>')
         self.assertIn("<!-- MEDIA:START -->", html)
 
+    def test_svg_media_is_supported(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "x.svg"
+            p.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>', "utf-8")
+            html = b.build(TPL, PAY, None, {"img-svg": str(p)}, META, ROOT / "vendor")
+        self.assertIn('id="img-svg" data-mime="image/svg+xml"', html)
+
+    def test_media_id_with_bad_chars_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "只能包含字母"):
+            build(media={"bad id!": str(FX / "dot.webp")})
+
+    def test_media_id_conflicting_with_template_id_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            build(media={"fig": str(FX / "dot.webp")})
+
+    def test_missing_title_is_rejected(self):
+        meta = dict(META); meta.pop("title")
+        with self.assertRaisesRegex(ValueError, "缺少标题"):
+            b.build(TPL, PAY, None, {}, meta, ROOT / "vendor")
+
     def test_size_report_sums(self):
         html = build(); r = b.size_report(html)
         for k in ["total_bytes", "lib_bytes", "media_b64_bytes", "payload_bytes", "code_bytes"]:

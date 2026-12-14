@@ -72,7 +72,7 @@ tbody tr:hover td{background:var(--panel2)}
 img.fig{max-width:100%;height:auto;border-radius:var(--r);border:1px solid var(--line);display:block}
 video,audio{width:100%;max-width:100%;display:block}
 video{border-radius:var(--r);background:#000}
-input[type=number]{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);width:150px}
+input[type=number]{font:inherit;font-size:16px;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);width:150px}
 .calc .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .calc .res{font-size:22px;font-weight:700;color:var(--acc2);font-variant-numeric:tabular-nums}
 .note{color:var(--ink3);font-size:12px}
@@ -100,8 +100,6 @@ input[type=number]{font:inherit;font-size:16px;padding:10px 12px;border:1px soli
 /* ===== 打印：printing 类必须写在 @media print 之外（beforeprint 时 print media 还没生效） ===== */
 @media print{.hd .tabs,.tabbar,.mapbar,.drawer,.btn,.hint{display:none!important}body{padding:0}.view{display:block!important;page-break-before:always}.view:first-child{page-break-before:avoid}#map{height:60vh}}
 .printing .view{display:block!important}
-/* ===== 手机 ===== */
-@media (max-width:768px){
 </style>
 <script>document.documentElement.className += ' js'; window.__booted = false; window.addEventListener('error', function () { if (window.__booted) return; var c = document.documentElement.className; document.documentElement.className = c.replace(/\bjs\b/g, '').replace(/\s+/g, ' '); });</script>
 </head>
@@ -155,7 +153,7 @@ input[type=number]{font:inherit;font-size:16px;padding:10px 12px;border:1px soli
 </main>
 
 <footer class="ft" hidden>
-  <div>{{TITLE}}（单文件交互式成果）· <span data-meta="version">v{{VERSION}}</span> · <span data-meta="date">{{DATE}}</span> · 编制：<span data-meta="author">{{AUTHOR}}</span></div>
+  <div>{{TITLE}}（单文件交互式成果）· <span data-meta="version">v{{VERSION}}</span> · <span data-meta="date">{{DATE}}</span></div>
   <div>数据来源：在此写明。本文件为一个 HTML：数据、代码、图片、音视频均内嵌，离线可用；在线底图需联网。</div>
 </footer>
 

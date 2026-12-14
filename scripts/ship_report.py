@@ -108,6 +108,7 @@ def _serve(port: int, idle: float) -> int:
                 break
             with conn:
                 try:
+                    conn.settimeout(30.0)   # 半开的连接不能把常驻服务永久卡住
                     line = conn.makefile("r", encoding="utf-8").readline()
                     req = json.loads(line or "{}")
                 except Exception:
@@ -123,6 +124,7 @@ def _serve(port: int, idle: float) -> int:
                             "timings": V.LAST_REPORT.get("timings", {}),
                             "boot_s": V.LAST_REPORT.get("boot_s", 0.0),
                             "sheet_s": V.LAST_REPORT.get("sheet_s", 0.0),
+                            "contact_sheet": V.LAST_REPORT.get("contact_sheet", ""),
                             "elapsed_s": round(time.perf_counter() - t, 2)}
                 except Exception as e:      # noqa: BLE001 - 单次失败不拖垮服务
                     resp = {"error": f"{type(e).__name__}: {e}"}
@@ -251,7 +253,8 @@ def main(argv=None) -> int:
         resp = None
         if a.use:
             try:
-                resp = _client(a.use, {"file": str(out_path), "shots": str(shots), "mode": mode})
+                # 服务进程的 cwd 可能与本进程不同：必须传绝对路径
+                resp = _client(a.use, {"file": str(out_path.resolve()), "shots": str(shots.resolve()), "mode": mode})
             except OSError as e:
                 print(f"  常驻服务连不上（{e}）→ 本次本地跑")
             if resp and resp.get("error"):
@@ -265,7 +268,8 @@ def main(argv=None) -> int:
             resp = {"failures": fails, "warnings": V.LAST_REPORT.get("warnings", []),
                     "timings": V.LAST_REPORT.get("timings", {}),
                     "boot_s": V.LAST_REPORT.get("boot_s", 0.0),
-                    "sheet_s": V.LAST_REPORT.get("sheet_s", 0.0)}
+                    "sheet_s": V.LAST_REPORT.get("sheet_s", 0.0),
+                    "contact_sheet": V.LAST_REPORT.get("contact_sheet", "")}
             if mode == "full":
                 V.close_session()                   # 释放浏览器（kill + 短超时，实测 0.14 s）
         t_verify = time.perf_counter() - t
@@ -274,9 +278,12 @@ def main(argv=None) -> int:
         timing = dict(resp.get("timings") or {})
         boot_s = 0.0 if a.use else float(resp.get("boot_s") or 0.0)
         sheet_s = float(resp.get("sheet_s") or 0.0)
-        sheet = str(shots / "contact-sheet.jpg") if any(shots.glob("desktop-*.png")) else ""
+        sheet = str(resp.get("contact_sheet") or "")
+        if sheet and not pathlib.Path(sheet).is_file():
+            sheet = ""
 
     ok = not errs and not fails
+    exit_code = 0 if ok else (2 if any(f.startswith("SKIP") for f in fails) else 1)
     total = time.perf_counter() - t_all
     summary = {
         "file": str(out_path), "size_mb": round(out_path.stat().st_size / 1e6, 2),
@@ -296,7 +303,7 @@ def main(argv=None) -> int:
                            "generated": str(pathlib.Path(a.out) / "_spec")}
     if a.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return 0 if ok else (2 if any(f.startswith("SKIP") for f in fails) else 1)
+        return exit_code
 
     mark = "✓" if ok else "✗"
     print(f"{mark} {out_path.name}  {summary['size_mb']} MB   （{total:.1f} s：组装 {t_build:.1f} · 自检 {t_check:.1f} · 验证 {t_verify:.1f}）")
@@ -335,7 +342,7 @@ def main(argv=None) -> int:
         print(f"  截图：{sheet}")
     if ok and mode == "fast":
         print("  提示：这是快速模式，交付前去掉 --fast 跑一次完整模式。")
-    return 0 if ok else 1
+    return exit_code
 
 
 if __name__ == "__main__":

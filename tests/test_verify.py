@@ -97,7 +97,12 @@ class CoverageTest(unittest.TestCase):
     def test_empty_table_fails(self):
         html, name = example_html()
         i = html.rfind("</body>")   # 产物里 </body> 出现 2 次，首个在库代码字符串内，必须注入最后一个
-        html = html[:i] + "<script>var iv=setInterval(function(){var t=document.getElementById('t-stations'); var b=t && t.querySelector('tbody'); if(b){b.innerHTML=''; clearInterval(iv);}},100);</script>" + html[i:]
+        # 用 MutationObserver 而不是轮询：HOOKS.data 一填行就立刻清空。
+        # 原来靠 setInterval(100ms) 清空，探针比轮询快就漏判（verify 提速后全量跑必挂）、比它慢才命中——是个竞态。
+        inject = ("<script>(function(){var t=document.getElementById('t-stations');if(!t)return;"
+                  "function clear(){var b=t.querySelector('tbody');if(b&&b.children.length)b.innerHTML='';}"
+                  "new MutationObserver(clear).observe(t,{childList:true,subtree:true});clear();})();</script>")
+        html = html[:i] + inject + html[i:]
         fails = self._fails(html, name)
         self.assertTrue(any("表格" in f for f in fails), fails)
 
@@ -119,8 +124,14 @@ class CoverageTest(unittest.TestCase):
     def test_per_view_screenshots_exist(self):
         html, name = example_html()
         with tempfile.TemporaryDirectory() as d:
-            fails = v.verify(write_tmp(html, d, name), pathlib.Path(d) / "shots")
-            shots = sorted(p.name for p in (pathlib.Path(d) / "shots").glob("*.png"))
+            shot_dir = pathlib.Path(d) / "shots"
+            shot_dir.mkdir()
+            (shot_dir / "desktop-stale.png").write_bytes(b"old")
+            (shot_dir / "contact-sheet.jpg").write_bytes(b"old")
+            fails = v.verify(write_tmp(html, d, name), shot_dir)
+            shots = sorted(p.name for p in shot_dir.glob("*.png"))
+            self.assertFalse((shot_dir / "desktop-stale.png").exists(), "上一轮的旧截图应被清掉")
+            self.assertTrue((shot_dir / "contact-sheet.jpg").exists())
         self.assertEqual(fails, [])
         for vid in ["overview", "map", "chart", "data", "media", "calc"]:
             self.assertIn(f"mobile-{vid}.png", shots, vid)
@@ -192,3 +203,10 @@ class ContactSheetFreshnessTest(unittest.TestCase):
             with I.open(out) as im: self.assertGreater(im.height, 300)
             # 反过来：不传 files 时按目录全量（保持向后兼容）
             self.assertTrue(v.make_contact_sheet(shots).exists())
+
+    def test_stale_sheet_is_removed_when_no_fresh_shots(self):
+        with tempfile.TemporaryDirectory() as d:
+            shots = pathlib.Path(d) / "shots"; shots.mkdir()
+            old = shots / "contact-sheet.jpg"; old.write_bytes(b"old")
+            self.assertIsNone(v.make_contact_sheet(shots, files=[]))
+            self.assertFalse(old.exists(), "没有新截图时不能留下旧拼图")

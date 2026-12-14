@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 try:
     import playwright  # noqa: F401
@@ -86,6 +87,21 @@ class CliTest(unittest.TestCase):
             names = sorted(p.name for p in pathlib.Path(d).glob("*.html"))
             self.assertEqual(len(names), 2, names)
             self.assertTrue(any("_v9.10_" in n for n in names), names)
+
+    def test_use_sends_absolute_paths_and_skip_is_exit_2(self):
+        seen = []
+
+        def fake(port, req, **kw):
+            seen.append((port, req))
+            return {"failures": ["SKIP: Edge 不可用: x"], "warnings": [], "timings": {},
+                    "boot_s": 0, "sheet_s": 0, "contact_sheet": ""}
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(S, "_client", side_effect=fake):
+            code, out = run_cli(BASE + ["--out", d, "--use", "8791", "--json"])
+        self.assertEqual(code, 2, out)
+        self.assertEqual(seen[0][0], 8791)
+        self.assertTrue(pathlib.Path(seen[0][1]["file"]).is_absolute())
+        self.assertTrue(pathlib.Path(seen[0][1]["shots"]).is_absolute())
 
 
 class SpecModeTest(unittest.TestCase):

@@ -17,7 +17,9 @@ import html as html_mod
 
 TRANSPARENT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 MIME = {".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+        ".svg": "image/svg+xml", ".avif": "image/avif",
         ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
+MEDIA_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 PAYLOAD_START, PAYLOAD_END = "<!--PAYLOAD_START-->", "<!--PAYLOAD_END-->"
 MEDIA_START, MEDIA_END = "<!-- MEDIA:START -->", "<!-- MEDIA:END -->"
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
@@ -72,6 +74,8 @@ def size_info(lib_b: int, media_b: int, pay_b: int, label: str = "Leaflet / ECha
 def build(template: str, payload: dict, geo, media: dict, meta: dict, vendor_dir: pathlib.Path) -> str:
     """返回完整 HTML 文本。payload/geo/media/meta 任一可为空，meta 需含 title/version/date/author。"""
     vendor_dir = pathlib.Path(vendor_dir)
+    if not str(meta.get("title") or "").strip():
+        raise ValueError("缺少标题（--title）")
     if not VERSION_RE.match(str(meta.get("version", ""))):
         raise ValueError(f"版本号格式应为 主.次，收到 {meta.get('version')!r}")
     if PAYLOAD_START not in template or PAYLOAD_END not in template:
@@ -82,8 +86,15 @@ def build(template: str, payload: dict, geo, media: dict, meta: dict, vendor_dir
     if geo is not None:
         payload["geo"] = geo
     pay = payload_json(payload, meta)
-    lcss, ljs = leaflet_css(vendor_dir), (vendor_dir / "leaflet" / "leaflet.js").read_text("utf-8")
-    ejs = (vendor_dir / "echarts" / "echarts.min.js").read_text("utf-8")
+    template_ids = set(re.findall(r'\bid=["\']([^"\']+)["\']', template))
+    for mid in (media or {}):
+        if not MEDIA_ID_RE.match(str(mid)):
+            raise ValueError(f"媒体 id {mid!r} 只能包含字母、数字、下划线和连字符，且以字母开头")
+        if mid in template_ids:
+            raise ValueError(f"媒体 id {mid!r} 与模板里已有元素 id 冲突")
+    lcss = leaflet_css(vendor_dir) if "{{LEAFLET_CSS}}" in template else ""
+    ljs = (vendor_dir / "leaflet" / "leaflet.js").read_text("utf-8") if "{{LEAFLET_JS}}" in template else ""
+    ejs = (vendor_dir / "echarts" / "echarts.min.js").read_text("utf-8") if "{{ECHARTS_JS}}" in template else ""
     media_html, media_b64_len = media_block(media or {})
     lib_b = len(lcss.encode("utf-8")) + len(ljs.encode("utf-8")) + len(ejs.encode("utf-8"))
     media_b = sum(pathlib.Path(p).stat().st_size for p in (media or {}).values())
@@ -219,7 +230,16 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     payload = json.loads(pathlib.Path(a.payload).read_text("utf-8"))
     geo = json.loads(pathlib.Path(a.geo).read_text("utf-8")) if a.geo else None
-    media = dict(m.split("=", 1) for m in a.media)
+    media = {}
+    for m in a.media:
+        mid, sep, path = m.partition("=")
+        if not sep or not mid or not path:
+            print(f"--media 参数应为 id=路径，收到 {m!r}")
+            return 1
+        if mid in media:
+            print(f"--media 的 id「{mid}」重复（一次构建里媒体块 id 必须唯一）")
+            return 1
+        media[mid] = path
     if a.update:
         old_html = pathlib.Path(a.update).read_text("utf-8")
         today = datetime.date.today().isoformat()
@@ -228,7 +248,11 @@ def main(argv=None) -> int:
         report(html, write_out(html, title, ver, date, a.out))
         return 0
     meta = {"title": a.title, "version": a.version, "date": a.date, "author": a.author}
-    html = build(pathlib.Path(a.template).read_text("utf-8"), payload, geo, media, meta, ROOT_VENDOR)
+    try:
+        html = build(pathlib.Path(a.template).read_text("utf-8"), payload, geo, media, meta, ROOT_VENDOR)
+    except ValueError as e:
+        print(f"组装失败：{e}")
+        return 1
     report(html, write_out(html, a.title, a.version, a.date, a.out))
     return 0
 

@@ -18,7 +18,7 @@
 
 依赖模板钩子：window.__report = { showView(id), drawerOpen(), openStation?(name) }
 """
-import argparse, asyncio, base64, json, pathlib, sys, threading, time
+import argparse, asyncio, base64, json, pathlib, re, sys, threading, time
 
 
 IOS_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -285,18 +285,21 @@ SHELL_PROBE = """() => {
     hasWxBanner: !!document.querySelector('#wx-banner'), wxBanner: vis('#wx-banner'),
     views: Array.from(document.querySelectorAll('.view')).map(v => v.id.replace('view-', '')),
     initial: (location.hash || '#overview').slice(1),
-    touchSmall: window.innerWidth <= 768 ? Array.from(document.querySelectorAll('button, .tab, input, .leaflet-bar a')).filter(e => e.offsetParent !== null)
+    touchSmall: window.innerWidth <= 768 ? Array.from(document.querySelectorAll('button, .tab, input, select, textarea, .leaflet-bar a')).filter(e => e.offsetParent !== null)
       .map(e => { const r = e.getBoundingClientRect(); return [(e.id || e.className || e.tagName).toString().slice(0, 30), Math.round(r.width), Math.round(r.height)]; })
       .filter(x => x[1] < 44 || x[2] < 44) : []
   };
 }"""
 
 VIEW_PROBE = """async (vid) => {
-  const out = {visible: false, overflow: 0, lacks: [], media: [], tables: [], kpis: 0, hasKpis: false,
+  const out = {visible: false, overflow: 0, lacks: [], media: [], tables: [], kpis: 0, hasKpis: false, touchSmall: [],
                video: false, videoError: 0, leaflet: false, offline: null, warns: []};
   const el = document.getElementById('view-' + vid);
   if (!el) return out;
   const s = getComputedStyle(el), r = el.getBoundingClientRect();
+  out.touchSmall = window.innerWidth <= 768 ? Array.from(el.querySelectorAll('button, input, select, textarea, .leaflet-bar a')).filter(e => e.offsetParent !== null)
+    .map(e => { const q = e.getBoundingClientRect(); return [(e.id || e.className || e.tagName).toString().slice(0, 30), Math.round(q.width), Math.round(q.height)]; })
+    .filter(x => x[1] < 44 || x[2] < 44) : [];
   out.visible = !(el.hidden || s.display === 'none' || s.visibility === 'hidden') && (r.width > 0 || r.height > 0);
   out.overflow = document.documentElement.scrollWidth - window.innerWidth;
   if (el.querySelector('#map') && !el.querySelector('.leaflet-container')) out.lacks.push('地图容器 #map 里没有 leaflet（HOOKS 静默失败？）');
@@ -450,8 +453,6 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
 
         per_view_shots = name in ("desktop", "mobile")
         views = shell["views"] if shell["hasHook"] else []
-        if name not in ("desktop", "mobile"):
-            views = []   # 其余上下文只查首屏、钩子、横幅、触控、真实点击，控制耗时
 
         for vid in views:
             await _ev(pg, f"__report.showView('{vid}')")
@@ -481,6 +482,8 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                 fails.append(f"{tag} 视图 {vid} 视频 error code={info['videoError']}")
             if info["leaflet"] and info["offline"] is not None and not info["offline"]:
                 fails.append(f"{tag} 视图 {vid} 离线时应显示 #offline 横幅")
+            if kwargs.get("viewport", {}).get("width", 9999) <= 768 and info["touchSmall"]:
+                fails.append(f"{tag} 视图 {vid} 触控目标小于 44×44: {info['touchSmall'][:3]}")
             for wmsg in info["warns"]:
                 warns.append(f"{tag} 视图 {vid} {wmsg}")
             if per_view_shots:
@@ -504,9 +507,12 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                     fails.append(f"{tag} 真实点击底部 tab 未切换视图（期望 {target}，实得 {now!r}）")
             if kwargs.get("viewport", {}).get("width", 9999) <= 768 and shell["touchSmall"]:
                 fails.append(f"{tag} 触控目标小于 44×44: {shell['touchSmall'][:3]}")
-            if shell["hasOpenStation"] and views:
-                await _ev(pg, "__report.showView('map')")
-                await _raf(pg, 1)
+            has_open = await _ev(pg, "!!(window.__report && typeof window.__report.openStation === 'function')")
+            if has_open and views:
+                map_vid = await _ev(pg, "(() => { const m = document.querySelector('.view #map'); return m && m.closest('.view') ? m.closest('.view').id.replace('view-', '') : null; })()")
+                if map_vid:
+                    await _ev(pg, f"__report.showView('{map_vid}')")
+                    await _raf(pg, 1)
                 await _ev(pg, "__report.openStation()")
                 try:
                     await pg.wait_for_function("__report.drawerOpen && __report.drawerOpen()", timeout=1500)
@@ -515,6 +521,23 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                 drawer = await _ev(pg, DRAWER_PROBE)
                 if drawer["has"] and not drawer["open"]:
                     fails.append(f"{tag} 抽屉未打开")
+                back_btn = pg.locator("#drawer-x")
+                if await back_btn.count() and await back_btn.is_visible():
+                    await back_btn.click()
+                    try:
+                        await pg.wait_for_function("__report.drawerOpen && !__report.drawerOpen()", timeout=1500)
+                    except Exception:
+                        pass
+                    drawer = await _ev(pg, DRAWER_PROBE)
+                    if drawer["has"] and drawer["open"]:
+                        fails.append(f"{tag} 抽屉返回按钮未关闭抽屉")
+                    await _ev(pg, "__report.openStation()")
+                    try:
+                        await pg.wait_for_function("__report.drawerOpen && __report.drawerOpen()", timeout=1500)
+                    except Exception:
+                        pass
+                else:
+                    warns.append(f"{tag} 未找到可见的 #drawer-x，跳过抽屉按钮关闭检查")
                 await pg.go_back()
                 try:
                     await pg.wait_for_function("!__report.drawerOpen()", timeout=1500)
@@ -545,6 +568,24 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                 await _shot(pg, shots, "print.png", written, cdp)   # 首屏即可；可见性与画布尺寸已断言
                 await _ev(pg, "window.dispatchEvent(new Event('afterprint'))")
                 await pg.emulate_media(media="screen")
+                if len(views) >= 2:
+                    target = views[1]
+                    dctx = None
+                    try:
+                        dctx, dpg, derrs, _ = await _new_page(browser, url + "#" + target, dict(kwargs))
+                        now = await _ev(dpg, "(document.querySelector('.view.on') || {id: ''}).id.replace('view-', '')")
+                        if now != target:
+                            fails.append(f"{tag} hash 深链 #{target} 未打开该视图（实得 {now!r}）")
+                        if derrs:
+                            fails.append(f"{tag} 深链页 {derrs[0]}")
+                    except Exception as e:
+                        warns.append(f"{tag} hash 深链检查异常: {str(e)[:120]}")
+                    finally:
+                        if dctx is not None:
+                            try:
+                                await dctx.close()
+                            except Exception:
+                                pass
             await _ev(pg, f"__report.showView('{shell['initial']}')")
             await _raf(pg, 1)
         await _ev(pg, "window.scrollTo(0, 0)")
@@ -624,6 +665,8 @@ def verify(path: pathlib.Path, shots: pathlib.Path, mode: str = "full", session=
     session：BrowserSession；省略时复用进程级共享会话（回归测试因此零冷启）。
     """
     path, shots = pathlib.Path(path), pathlib.Path(shots)
+    shots.mkdir(parents=True, exist_ok=True)
+    _clear_shots(shots)
     sess = session or get_session()
     state = {}
     try:
@@ -637,14 +680,34 @@ def verify(path: pathlib.Path, shots: pathlib.Path, mode: str = "full", session=
         fails = sess.run(_verify(path, shots, mode, sess.browser, jobs, state))
     global LAST_REPORT
     t_sheet = time.perf_counter()
-    make_contact_sheet(shots, files=state.get("written"))
+    sheet = make_contact_sheet(shots, files=state.get("written"))
     state["boot_s"] = getattr(sess, "boot_s", 0.0)
     state["sheet_s"] = round(time.perf_counter() - t_sheet, 2)
+    state["contact_sheet"] = str(sheet) if sheet else ""
     LAST_REPORT = dict(state, path=str(path), shots=str(shots))
     return fails
 
 
 LAST_REPORT = {}
+
+
+def _clear_shots(shots: pathlib.Path):
+    """验证前删掉上一轮生成的截图与拼图，避免失败时旧图被误当成本次结果。"""
+    if not shots.is_dir():
+        return
+    shot_re = re.compile(r"^(?:desktop|mobile|wechat|qq|qzone|dark|nojs|print)(?:-.+)?\.png$")
+    for p in list(shots.glob("*.png")):
+        if shot_re.match(p.name):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    old = shots / "contact-sheet.jpg"
+    if old.exists():
+        try:
+            old.unlink()
+        except OSError:
+            pass
 
 
 def verify_no_js(path: pathlib.Path, shots: pathlib.Path, browser=None, written=None):
@@ -686,6 +749,12 @@ def make_contact_sheet(shots: pathlib.Path, files=None):
     需要 Pillow；没有或没有截图时返回 None。"""
     if not shots or not shots.is_dir():
         return None
+    out = shots / "contact-sheet.jpg"
+    if out.exists():            # 旧拼图先删，失败或空目录时不能留下旧图误导
+        try:
+            out.unlink()
+        except OSError:
+            pass
     picked = list(files) if files is not None else list(shots.glob("*.png"))   # 传 files 时只用本次写的截图，不捡旧图
     files = sorted(picked, key=lambda p: (SHEET_ORDER.index(p.stem) if p.stem in SHEET_ORDER else 99, p.stem))
     if not files:
@@ -724,7 +793,6 @@ def make_contact_sheet(shots: pathlib.Path, files=None):
             except Exception:
                 draw.rectangle([x, y + LABEL, x + cw, y + LABEL + ch], outline=(200, 60, 60))
         y += ch + LABEL + PAD + PAD
-    out = shots / "contact-sheet.jpg"
     sheet.save(out, "JPEG", quality=80, optimize=True)
     return out
 
@@ -755,17 +823,18 @@ def main(argv=None) -> int:
     if len(fails) == 1 and fails[0].startswith("SKIP"):
         print(fails[0]); return 2
     if a.json:
+        sheet_path = LAST_REPORT.get("contact_sheet", "")
         print(json.dumps({"file": str(a.file), "ok": not fails, "elapsed_s": round(elapsed, 2), "teardown_s": round(close_s, 2),
                           "mode": "fast" if a.fast else "full",
                           "failures": fails, "warnings": LAST_REPORT.get("warnings", []),
                           "timings": LAST_REPORT.get("timings", {}),
-                          "contact_sheet": str(pathlib.Path(a.shots) / "contact-sheet.jpg")}, ensure_ascii=False, indent=2))
+                          "contact_sheet": sheet_path}, ensure_ascii=False, indent=2))
         return 1 if fails else 0
     for f in fails:
         print("  FAIL", f)
     for w in LAST_REPORT.get("warnings", [])[:20]:
         print("  WARN", w)
-    sheet = pathlib.Path(a.shots) / "contact-sheet.jpg"
+    sheet = pathlib.Path(LAST_REPORT["contact_sheet"]) if LAST_REPORT.get("contact_sheet") else pathlib.Path(a.shots) / "contact-sheet.jpg"
     slow = LAST_REPORT.get("timings", {})
     detail = " ".join(f"{k} {v}s" for k, v in sorted(slow.items(), key=lambda kv: -kv[1])[:3])
     print(f"验证 {pathlib.Path(a.file).name}: {'通过' if not fails else f'{len(fails)} 项失败'}（{elapsed:.1f}s{'；' + detail if detail else ''}）截图 {a.shots}")

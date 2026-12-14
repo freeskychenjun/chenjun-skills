@@ -29,7 +29,7 @@ def built():
 class SkeletonStructureTest(unittest.TestCase):
     def test_markers_and_hidden_shell_present(self):
         for needle in ["<!-- VIEWS:START -->", "<!-- VIEWS:END -->", "<!-- MEDIA:START -->", "<!-- MEDIA:END -->", "/* BUSINESS:START */", "/* BUSINESS:END */",
-                       "<!--PAYLOAD_START-->", "<!--PAYLOAD_END-->", "{{TITLE}}", "{{VERSION}}", "{{DATE}}", "{{AUTHOR}}", "{{SIZE_INFO}}", "window.__report", "HOOKS"]:
+                       "<!--PAYLOAD_START-->", "<!--PAYLOAD_END-->", "{{TITLE}}", "{{VERSION}}", "{{DATE}}", "{{SIZE_INFO}}", "window.__report", "HOOKS"]:
             self.assertIn(needle, SKEL, needle)
         for tag in ['<header class="hd" hidden>', "<main hidden>", '<footer class="ft" hidden>', 'class="tabbar" id="tabbar"', 'class="drawer" id="drawer"']:
             self.assertIn(tag, SKEL, tag)

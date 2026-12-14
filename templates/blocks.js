@@ -280,6 +280,8 @@ var BLOCKS = (function () {
       var mime = b.mime || 'image/webp';
       if (img.tagName === 'VIDEO') { img.setAttribute('playsinline', ''); img.setAttribute('controls', ''); img.setAttribute('preload', 'metadata'); }
       img.src = b64blob(b.media, mime);
+      var src = document.getElementById(b.media);
+      if (src) src.textContent = '';   /* 解码后清空 base64 文本，降低内存峰值 */
     } else if (b.src) img.src = b.src;
     else throw new Error('figure 缺 media（媒体块 id）或 src');
   }

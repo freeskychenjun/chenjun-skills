@@ -168,11 +168,44 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(any("文件不存在" in x for x in e), e)
         self.assertTrue(any("已被" in x and "用过" in x for x in e), e)
 
+    def test_media_id_and_mime_are_validated(self):
+        spec = minimal()
+        spec["media"] = [{"id": "bad id!", "path": "x.png", "mime": "text/html"}]
+        e = errors(spec)
+        self.assertTrue(any("只能包含字母" in x for x in e), e)
+        self.assertTrue(any("mime" in x and "image/" in x for x in e), e)
+
     def test_figure_without_media(self):
         spec = minimal()
         spec["views"][0]["blocks"] = [{"type": "figure"}]
         e = errors(spec)
         self.assertTrue(any("缺 media" in x for x in e), e)
+
+    def test_notes_rejects_event_and_style_attributes(self):
+        spec = minimal()
+        for h in ('<p onclick="x()">ok</p>', '<p style="color:red">ok</p>'):
+            spec["views"][0]["blocks"] = [{"type": "notes", "html": h}]
+            e = errors(spec)
+            self.assertTrue(any("事件属性" in x or "style" in x for x in e), (h, e))
+
+    def test_calc_rejects_unsupported_formula_chars(self):
+        spec = minimal()
+        spec["views"][0]["blocks"] = [{"type": "calc", "inputs": [{"id": "q", "label": "Q"}],
+                                       "outputs": [{"formula": "q ^ 2"}]}]
+        e = errors(spec)
+        self.assertTrue(any("不支持的字符" in x for x in e), e)
+
+    def test_map_points_out_of_range_are_rejected(self):
+        spec = minimal()
+        spec["views"][0]["blocks"] = [{"type": "map", "points": "pts"}]
+        e = errors(spec, {"pts": [{"lon": 200, "lat": 30}]})
+        self.assertTrue(any("超出范围" in x for x in e), e)
+
+    def test_raw_block_with_closing_script_is_rejected(self):
+        spec = minimal()
+        spec["views"][0]["blocks"] = [{"type": "raw", "html": "<script>x</script>"}]
+        e = errors(spec)
+        self.assertTrue(any("不能出现" in x and "</script" in x for x in e), e)
 
     def test_view_id_must_be_lowercase(self):
         spec = {"views": [{"id": "View_A", "label": "A", "blocks": [{"type": "map"}]}]}
@@ -214,7 +247,9 @@ class GenerateTest(unittest.TestCase):
         self.assertIn("var SPEC = ", tpl)
         self.assertNotIn("示例：把这里换成你的视图", tpl)   # 骨架里的演示视图被换掉
         self.assertNotIn("数据来源：在此写明。", tpl)       # 页脚占位被填（spec.footer）
-        self.assertIn('data-meta="author"', tpl)
+        self.assertNotIn('data-meta="author"', tpl)      # 页脚不显示编制单位
+        self.assertNotIn("编制：", tpl)                   # 也不留空的「编制：」标签
+        self.assertIn('data-meta="version"', tpl); self.assertIn('data-meta="date"', tpl)
 
     def test_check_mode_writes_nothing(self):
         r = G.generate(SPEC_DIR / "views.json", SPEC_DIR / "payload.json", self.dir, write=False)
@@ -229,6 +264,45 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(m["id"], "img-overview")
         self.assertTrue(pathlib.Path(m["path"]).is_file())
         self.assertTrue(m["mime"].startswith("image/"))
+        biz = (pathlib.Path(self.dir) / "business.js").read_text("utf-8")
+        self.assertIn("var MEDIA_SRC = {};", biz, "figure 块自带解码，不能再进 MEDIA_SRC 造成二次解码")
+
+    def test_unused_libraries_are_trimmed_from_generated_template(self):
+        spec = {"views": [{"id": "a", "label": "A", "blocks": [{"type": "notes", "text": "只读"}]}]}
+        views = pathlib.Path(self.dir) / "views.json"
+        payload = pathlib.Path(self.dir) / "payload.json"
+        views.write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+        payload.write_text("{}", "utf-8")
+        out = pathlib.Path(self.dir) / "out"
+        G.generate(views, payload, out)
+        tpl = (out / "template.html").read_text("utf-8")
+        for ph in ("{{LEAFLET_CSS}}", "{{LEAFLET_JS}}", "{{ECHARTS_JS}}"):
+            self.assertNotIn(ph, tpl, ph)
+
+    def test_map_only_spec_keeps_leaflet_and_drops_echarts(self):
+        spec = {"views": [{"id": "a", "label": "A", "blocks": [{"type": "map"}]}]}
+        views = pathlib.Path(self.dir) / "views.json"
+        payload = pathlib.Path(self.dir) / "payload.json"
+        views.write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+        payload.write_text("{}", "utf-8")
+        out = pathlib.Path(self.dir) / "out"
+        G.generate(views, payload, out)
+        tpl = (out / "template.html").read_text("utf-8")
+        self.assertIn("{{LEAFLET_JS}}", tpl)
+        self.assertIn("{{LEAFLET_CSS}}", tpl)
+        self.assertNotIn("{{ECHARTS_JS}}", tpl)
+
+    def test_line_separators_are_escaped_in_business_js(self):
+        spec = {"views": [{"id": "a", "label": "A\u2028B", "blocks": [{"type": "notes", "text": "x"}]}]}
+        views = pathlib.Path(self.dir) / "views.json"
+        payload = pathlib.Path(self.dir) / "payload.json"
+        views.write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+        payload.write_text("{}", "utf-8")
+        out = pathlib.Path(self.dir) / "out"
+        G.generate(views, payload, out)
+        biz = (out / "business.js").read_text("utf-8")
+        self.assertNotIn("\u2028", biz)
+        self.assertIn("\\u2028", biz)
 
     def test_clean_strips_internal_keys_but_keeps_dom(self):
         spec = {"views": [{"id": "a", "label": "A", "blocks": [
@@ -273,6 +347,16 @@ class SkeletonTest(unittest.TestCase):
         with self.assertRaises(G.SpecError) as cm:
             G.apply_skeleton(self.SKEL.replace("<!-- VIEWS:END -->", ""), "x", "y", "z")
         self.assertIn("骨架标记异常", str(cm.exception))
+
+    def test_unused_lib_placeholders_are_removed(self):
+        skel = ("<style>\n{{LEAFLET_CSS}}\n</style>\n"
+                "<script>{{LEAFLET_JS}}</script>\n<script>{{ECHARTS_JS}}</script>\n" + self.SKEL)
+        t = G.apply_skeleton(skel, "v", "b", "z", needed_libs=set())
+        for ph in ("{{LEAFLET_CSS}}", "{{LEAFLET_JS}}", "{{ECHARTS_JS}}"):
+            self.assertNotIn(ph, t)
+        t = G.apply_skeleton(skel, "v", "b", "z", needed_libs={"leaflet"})
+        self.assertIn("{{LEAFLET_JS}}", t)
+        self.assertNotIn("{{ECHARTS_JS}}", t)
 
     def test_footer_placeholder_must_exist_when_footer_given(self):
         with self.assertRaises(G.SpecError):
