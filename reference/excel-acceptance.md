@@ -122,3 +122,37 @@
 | 52 | 参数消费校验：`chart -Action list -Formula "=1"` | ✓ stderr 打 `WARN ignored parameter -Formula for command "chart"`，stdout JSON 不受影响 |
 | 53 | `render -IncludeCharts` 语义回归（v1.16 的合成改成扩视图） | ✓ 控制组 `render A1:H10`（不重叠图表）→ 无图；`A1:H52`（重叠 2 张）→ 2 张都在；`-IncludeCharts` 从 A1:H10 扩到 A1:I52 → `chartsIncluded:2`，**每张图只出现一次**（v1.16 的合成会重复画） |
 | 54 | 常驻 vs 一次性 A/B（新增命令） | ✓ 返回 JSON 逐字节相同 |
+
+## v1.45（2026-12-14，大表提速与块写回归；WPS 12.1.0.29690）
+
+环境同 v1.17（守护进程模式）。夹具：`docs/perf/make_big.py`（`Big` N 行 × 12 列、末列公式 + `Small` 30×4）、边界夹具（合并单元格 / 单格 used range / 稀疏块 / 错误值 / 布尔 / 文本以 `=` 开头 / 返回空串的公式）、2,000×4 恢复夹具。**A/B** = 同一夹具分别跑 v1.44 与 v1.45，逐条命令的 JSON（去掉路径、时间戳、快照序号）与每张快照逐格比对。
+
+| # | 用例 | 结果 |
+|---|---|---|
+| 55 | 6 万格 `snapshot` / `write` 改 1 格 / `diff` / `restore` | ✓ v1.44 106.7 / 105.6 / 117.7 / 114.1 s → v1.45 2.6 / 2.8 / 2.7 / 2.8 s |
+| 56 | 12 万格同四条 | ✓ v1.44 180 s 读超时全部 TIMEOUT（`-TimeoutSec 600` 实测 225.0 / 223.8 / 239.1 / 237.0 s）→ v1.45 2.6 / 2.5 / 2.9 / 2.7 s |
+| 57 | 60 万格同四条 | ✓ v1.45 3.7–4.5 / 4.1–4.5 / 6.9–7.0 / 6.8–7.0 s（v1.44 未实跑，按 1.86 ms/格外推约 18 分钟/条） |
+| 58 | 新旧快照逐格对账（6 万格） | ✓ 56,136 格的键/值/公式全部一致，两个 JSON 字节数相同（1,160,096 B） |
+| 59 | 边界夹具 A/B：snapshot → 写 11 项（块值 / 4 条公式 / 新增格 / 布尔 / 跨表）→ diff → restore → search | ✓ 每条命令 JSON 与三张快照一致；restore 后逐格回到 snap1 |
+| 60 | 公式混排列 A/B：`clean -Casing upper` + `fillblanks -With above`（列里混公式） | ✓ 结果快照逐格一致（错误公式、返回空串的公式、文本以 `=` 开头均同） |
+| 61 | 6 万格 A/B：块写 2,000 格 + 100 条公式后 `restore` | ✓ 106.3 s → 1.3 s，快照逐格一致 |
+| 62 | 2,000×4 夹具 A/B：块写 4,000 格后 `restore` | ✓ 整条 23.4 s → 0.73 s（写回阶段约 9.3 s → 约 0.1 s），快照逐格一致 |
+| 63 | `search -Text S -Max 100000`（60 万格，50,032 命中）A/B | ✓ 133.8 s → 6.4 s，`count` 与首个命中格一致；`-Max 5000` 的全量 JSON 新旧逐字节相同（13 s → 1.5 s） |
+| 64 | `DAEMON_BUSY` 端到端 | ✓ 3 万写项的 `write -TimeoutSec 3` 报 TIMEOUT 后，下一条 `status` 25 s 后报 `DAEMON_BUSY`（退出码 2），**未回退一次性进程**；期间 `Start-Daemon` 按原设计试拉了 2 个常驻 helper（计数 1→3→1，约 4 s 内自行退出，不重做请求） |
+| 65 | `tests\excel\run_data.ps1` 全量（含 `13-snapshot` / `14-restore` / `07-fillblanks` / `09-clean`） | ✓ 228 PASS / 0 FAIL / 0 SKIP（16 用例；文件级 oracle 经 `D:\DSH工作区\FastDycrypter` 解密后由 openpyxl 独立判定） |
+| 66 | `tests\excel\multi-task\check_tasks.ps1` | ✓ 15/15 |
+| 67 | `tests\run_all.ps1 -Layer fast` | ✓ 10/10（32 个 .ps1 纯 ASCII） |
+| 68 | 外层 `-Mta` | ✓ `woc.ps1` 整条 2.12–2.37 s → 0.67–0.68 s；直接 `excel.ps1 -Mta` 0.40–0.44 s；裸启动 STA 1564 ms vs `-Mta` 91 ms |
+| 69 | `snapshot -Sheet` 不再误报 `WARN ignored parameter` | ✓ 命令级豁免（`-Sheet` 本来就生效，只拍指定表） |
+| 70 | 真实文件（`乐平枢纽径流调节过程.xlsx` 的**副本**；6.63 MB / 3 表 / 约 113 万格 / 676,349 非空格 / 40 万公式 / 584 处合并单元格）：v1.44 `snapshot` 默认超时 | ✓ **181.2 s 报 `TIMEOUT`**（复现用户昨天遇到的问题） |
+| 71 | 同一文件 v1.45：open / read 概况 / read 表 / snapshot / write 1 格 / diff / restore / close | ✓ 6.5 / 2.4 / 4.4 / 5.0 / 11.7 / 8.0 / 16.3 / 0.8 s，全部 ok |
+| 72 | 同一文件：写 `调节过程!E4` 后 `diff` → `restore` → `diff` | ✓ 首次 `diff` `totalChanges:3222`、`recalculated:3221`（真正改的只有 1 格）；`restore` `restored:1`（改规则前是 3,222 格 / 83.8 s）；回滚后 `diff` 的 3,202 处**全是** `recalculated`（文件缓存陈旧） |
+| 73 | 公式联动夹具 A/B（改 99 个值格、联动 198 个公式格） | ✓ 旧版 `restored:297`、新版 `restored:99`；回滚后两版快照逐格一致、`diff` 均为 0 |
+| 74 | 真实文件的快照体积 | ✓ `last.json` 33.9 MB；一次 `write` 的 `batch1.json` 14.9 MB（记录在案，未做自动清理） |
+
+### 没有验证的
+
+- 真实文件只用**副本**测了核心命令；没有跑用户昨天那条完整工作流，也没有在用户的原件上操作。
+- `restore` 上万差异格（最大实测 4,000 格）。
+- Word / PPT 侧未回归（包装层只加了 `-ExePath` 透传与忙时判定，三端共用 `woc-app-common.ps1`）。
+- 60 万格的 v1.44 耗时未实跑（外推）。

@@ -4,6 +4,20 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.45（2026-12-14）**：**Excel 大表提速——快照不再逐格问 COM，回滚与清洗改块写**。起因：用户反馈"在线处理数据量大的 Excel 文档总是很慢"。定位：`CaptureBook` 对每个非空单元格做 2 次 COM 往返取地址（`EtHelper.cs` 的 `range.Cells[i,j].Address`），实测 **1.86 ms/格**——6 万格 `snapshot` 106.7 s、`write` 改 1 格 105.6 s（每条 write 都自动拍整表批次快照），12 万格四条快照类命令全部撞包装层 180 s 读超时失败。
+
+- **P0 快照取址本地化**：`CaptureBook` 改为整块读值与公式 + 本地拼地址（`range.Row`/`range.Column` + `ColLetter`），快照文件格式、返回字段、`diff`/`restore` 语义都不变。实测 `snapshot`/`write`/`diff`/`restore`：6 万格 106.7 / 105.6 / 117.7 / 114.1 s → **2.6 / 2.8 / 2.7 / 2.8 s**；12 万格从 TIMEOUT（`-TimeoutSec 600` 实测 225.0 / 223.8 / 239.1 / 237.0 s）→ **2.6 / 2.5 / 2.9 / 2.7 s**；60 万格 **3.7–4.5 / 4.1–4.5 / 6.9–7.0 / 6.8–7.0 s**。新旧快照逐格对账 56,136 格一致、文件字节数相同。
+- **P1 `restore` 改块写**：相邻同类的格（公式与值分开）合并成块写回，每格 4 次 COM → 每块 3 次；每块写前仍读一次旧 `Formula`，中途失败按块回滚；单格保持标量写入。实测 4,000 个差异格：整条 `restore` 23.4 s → **0.73 s**（其中写回约 9.3 s → 约 0.1 s）；6 万格上 2,000 格块 + 100 条公式的 `restore` 106.3 s → **1.3 s**，结果逐格一致。
+- **P1 `clean` / `fillblanks` 公式列改块写**：一次整列 `Formula` 读判定公式格（`=` 开头或错误码，与 `replace` 同口径），连续的非公式格 / 空格按块写回，不再逐行问 `HasFormula`。
+- **P1 `search` 命中地址本地化**：每个命中原来要 2 次 COM 往返取地址，`-Max` 给大时是 O(命中数)；60 万格 50,032 命中实测 133.8 s → **6.4 s**，命中数与首格一致。
+- **P1 `restore` 不再重写公式没变的格 + `diff` 新增 `recalculated`**：真实文件（113 万格、40 万公式、缓存结果陈旧）实测——改 1 个来水值联动 3,221 个公式格，旧逻辑把它们原样重写一遍，回滚 1 格要 83.8 s（而且重写同一公式也回不到快照里的旧缓存值）；现在公式没变的格不写（值由命令末尾的整簿重算决定），同一文件 **16.3 s**，`restored` 只数真正改过内容的格。`diff` 把"公式没变、只是重算导致值变"的格单独计数（`recalculated` + `recalculatedNote`），回滚后残留的陈旧缓存漂移一眼可辨。
+- **真实文件验证**（`乐平枢纽径流调节过程.xlsx` 的副本）：v1.44 `snapshot` 181.2 s 超时；v1.45 open / read / snapshot / write / diff / restore / close 全部 0.8–16.3 s。
+- **P2 `write` 多格区域不再空取 `Range.Text`**：WPS 对多格区域本就返回空串，块写的 before/after 仍为空，用 `read`/`diff` 复核。
+- **P1 守护进程忙时报 `DAEMON_BUSY`**：本构建的 helper 进程还在但没应答时直接报错（退出码 2），不再回退一次性进程把同一件事重做一遍（12 万格实测：上一条超时后，下一条又起一个 helper 跑了 206 s 再超时）。`Start-Daemon` 仍会按原设计试拉常驻 helper，实测计数 1→3→1、约 4 s 内自行退出，不重做请求。
+- **P3 `snapshot -Sheet` 假告警**：`param-check` 按 `sheet` 找键、快照命令写的是 `sheets`，给 `snapshot` 命令加 `Sheet` 豁免。
+- **文档**：`SKILL.md` 的完整可跑形式补外层 `-Mta`（实测每条命令 2.3 s → 0.67 s；裸 PowerShell 启动 STA 1564 ms vs `-Mta` 91 ms），三处故障排查表加 `DAEMON_BUSY`，Excel 速查的 `write`/`clean`/`fillblanks`/`snapshot`/`restore` 行补口径；`reference/excel-quirks.md` 补「v1.45 补充」实测表；`reference/excel-acceptance.md` 补 v1.45 验收；研究报告与复现工具在 `docs/perf/`（不进发布包）。
+- **验证**：`DAEMON_BUSY` 端到端复现（3 万写项的 `write -TimeoutSec 3` 超时后，下一条 `status` 报 `DAEMON_BUSY`、未回退一次性进程）；`search` 5,000 命中的全量 JSON 新旧逐字节相同；`tests\run_all.ps1 -Layer fast` 10/10；`tests\excel\run_data.ps1` **228 PASS / 0 FAIL / 0 SKIP**（16 用例，含文件级 oracle）；`tests\excel\multi-task\check_tasks.ps1` 15/15；新旧两版 A/B 对照（合并单元格 / 单格 used range / 稀疏块 / 错误值 / 文本以 `=` 开头 / 返回空串的公式 / 4,000 格恢复 / 2,000 格块 + 100 条公式）全部一致；公式联动夹具 A/B（旧版 `restored:297`、新版 `restored:99`，回滚后快照逐格一致、`diff` 均为 0）。未验证：用户昨天那条完整工作流。
+
 **版本 v1.44（2026-11-09）**：**纯文档收口**（命令行为与 v1.43 相同）——补两处路标 + 一条字体真实边界，均来自第四轮复测 R10/R11/R12。
 
 - **两个 reference 的路标**：[ppt-presets.md](ppt-presets.md) 开头加"找错文件了？"——它只讲 `slide -Preset` 的版式数据契约，自由摆版面（插图/文本框/色条/形状/`batch`）看 [ppt-json.md](ppt-json.md)；`SKILL.md` 阅读导航同步加一行。触发：R10 先读 presets 找不到 image 用法，多花 4 步（grep + 两段续读）。

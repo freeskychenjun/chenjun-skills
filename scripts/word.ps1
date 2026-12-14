@@ -590,6 +590,6 @@ $json = $request | ConvertTo-Json -Depth 12 -Compress
 # fresh one now - a paused session must not fall back to the slow one-shot path for every command.
 # The probe is a 300 ms pipe connect against a pipe that usually exists, so this costs ~nothing.
 if ($env:WOC_NO_DAEMON -ne '1') { $null = Start-Daemon $exePath }
-$responseText = Invoke-WocDaemonFirst -Command $Command -Json $json -TimeoutSec $TimeoutSec
+$responseText = Invoke-WocDaemonFirst -Command $Command -Json $json -TimeoutSec $TimeoutSec -ExePath $exePath
 if ($null -eq $responseText) { $responseText = Invoke-WocOneShot -App 'word' -Command $Command -ExePath $exePath -Json $json -TimeoutSec $TimeoutSec }
 exit 0

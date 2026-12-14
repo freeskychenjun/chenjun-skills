@@ -495,14 +495,50 @@ internal static partial class Program
                 else
                 {
                     // Formulas stand in this column: only the plain cells that changed are written.
-                    for (int r = 2; r <= b.Rows; r++)
+                    // Which cells hold formulas comes from ONE bulk read of the column's Formula
+                    // (the same "starts with =" rule replace uses; an error code is a formula result
+                    // too), then the plain cells go back as runs - asking HasFormula per row cost
+                    // 3 COM calls a row, i.e. minutes on a 50k-row column.
+                    bool[] isFormula = new bool[b.Rows + 1];
+                    object rawFormula = null;
+                    try { rawFormula = b.Range.Columns[c].Formula; } catch (Exception) { rawFormula = null; }
+                    object[,] fg = rawFormula as object[,];
+                    if (fg != null)
                     {
-                        if (object.Equals(b.Grid[r, c], fresh[r - 1, 0])) continue;
-                        dynamic cell = b.Range.Columns[c].Cells[r, 1];
-                        bool hasFormula = false;
-                        try { object f = cell.HasFormula; hasFormula = f is bool && (bool)f; } catch (Exception) { }
-                        if (hasFormula) continue;
-                        cell.Value2 = fresh[r - 1, 0];
+                        for (int r = 1; r <= b.Rows; r++)
+                        {
+                            object f = fg[r, 1];
+                            string fs = f as string;
+                            isFormula[r] = (fs != null && fs.StartsWith("=", StringComparison.Ordinal)) || f is int || f is long;
+                        }
+                    }
+                    else
+                    {
+                        // No grid to read (a one-row block, or WPS answered with a scalar): ask per cell, as before.
+                        for (int r = 2; r <= b.Rows; r++)
+                        {
+                            if (object.Equals(b.Grid[r, c], fresh[r - 1, 0])) continue;
+                            try { object f = b.Range.Columns[c].Cells[r, 1].HasFormula; isFormula[r] = f is bool && (bool)f; } catch (Exception) { }
+                        }
+                    }
+                    string letter = ColLetter(b.Col0 + c - 1);
+                    int runStart = 0;
+                    for (int r = 2; r <= b.Rows + 1; r++)
+                    {
+                        bool write = r <= b.Rows && !isFormula[r] && !object.Equals(b.Grid[r, c], fresh[r - 1, 0]);
+                        if (write) { if (runStart == 0) runStart = r; continue; }
+                        if (runStart == 0) continue;
+                        int len = r - runStart;
+                        object[,] block = new object[len, 1];   // 0-based, exact size: what COM expects on write
+                        for (int k = 0; k < len; k++)
+                        {
+                            object v = fresh[runStart + k - 1, 0];
+                            block[k, 0] = v == null ? "" : v;
+                        }
+                        string from = letter + (b.Row0 + runStart - 1).ToString(CultureInfo.InvariantCulture);
+                        string to2 = letter + (b.Row0 + r - 2).ToString(CultureInfo.InvariantCulture);
+                        b.Ws.Range(from + ":" + to2).Value2 = block;
+                        runStart = 0;
                     }
                 }
             }
@@ -630,7 +666,29 @@ internal static partial class Program
             if (blankRows.Count > 0)
             {
                 if (!formulas) b.Range.Columns[c].Value2 = fresh;
-                else foreach (int r in blankRows) b.Range.Columns[c].Cells[r, 1].Value2 = fresh[r - 1, 0];
+                else
+                {
+                    // Formulas stand in this column, so the whole column cannot be written back:
+                    // the blanks go in as runs (one block per stretch) instead of cell by cell.
+                    string letter = ColLetter(b.Col0 + c - 1);
+                    for (int i = 0; i < blankRows.Count; )
+                    {
+                        int j = i;
+                        while (j + 1 < blankRows.Count && blankRows[j + 1] == blankRows[j] + 1) j++;
+                        int r1 = blankRows[i], r2 = blankRows[j];
+                        int len = r2 - r1 + 1;
+                        object[,] block = new object[len, 1];   // 0-based, exact size: what COM expects on write
+                        for (int k = 0; k < len; k++)
+                        {
+                            object v = fresh[r1 + k - 1, 0];
+                            block[k, 0] = v == null ? "" : v;
+                        }
+                        string from = letter + (b.Row0 + r1 - 1).ToString(CultureInfo.InvariantCulture);
+                        string to2 = letter + (b.Row0 + r2 - 1).ToString(CultureInfo.InvariantCulture);
+                        b.Ws.Range(from + ":" + to2).Value2 = block;
+                        i = j + 1;
+                    }
+                }
             }
             Dictionary<string, object> one = new Dictionary<string, object>();
             one["column"] = ColLetter(b.Col0 + c - 1);

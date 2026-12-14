@@ -96,3 +96,23 @@
 | 辅助列（降级路线）实测可用 | `=YEAR(A2)` 逐行公式列做 `-Rows` → 2024 780 / 2025 7800 / 总计 8580，与手算一致 | 辅助列 `年份 =YEAR(日期)`、`月份 =TEXT(日期,"yyyy-mm")`、`季度 ="Q"&ROUNDUP(MONTH(日期)/3,0)`；**它是透视表的数据源，建完不能删**；多年度"季"要年+季两列 |
 | `addcol`/`fill` 的公式是**整块同一份** | `body.Formula = "=YEAR(A2)"` 对整列写同一串，不会像手工填充那样按行相对引用（实测：整列都是 `=YEAR(A2)`） | 需要逐行不同公式时走 `write -Items`（每格一条 `formula`），或先写 `=YEAR(A2)` 再在 WPS 里填充；`replace`/`pivot` 的辅助列配方要按这条来 |
 
+## v1.45 补充（2026-12-14，大表提速实测；WPS 12.1.0.29690）
+
+起因：用户反馈"在线处理数据量大的 Excel 文档总是很慢"。定位到快照 `CaptureBook` 对**每个非空单元格**做 2 次 COM 往返取地址，于是 `snapshot` / `write` / `fill` / `replace` / `diff` / `restore` 的成本都是 O(非空格数) 而不是 O(表数)。下表每条都是在这台机器上跑出来的，夹具是 `docs/perf/make_big.py` 生成的合成簿（`Big` 表 N 行 × 12 列、最后一列是公式）。
+
+| 现象 | 实测表现 | 正确写法 |
+|---|---|---|
+| **快照逐格取地址**（v1.44 及以前） | `range.Cells[i,j].Address[false,false]` 每个非空格 2 次 COM 往返，实测 **1.86 ms/格**：6 万格 `snapshot` 106.7 s、`write` 改 1 格 105.6 s（每条 write 自动拍整表批次快照）、`diff` 117.7 s、`restore` 114.1 s；12 万格四条全部撞包装层 180 s 读超时直接 `TIMEOUT`（`-TimeoutSec 600` 实测 225.0 / 223.8 / 239.1 / 237.0 s） | v1.45 改为整块读值与公式 + 本地拼地址（`range.Row`/`range.Column` + `ColLetter`）：6 万格 2.50 / 2.38 / 2.56 / 2.60 s，12 万格 2.56 / 2.52 / 2.85 / 2.69 s，60 万格 3.57 / 3.53 / 4.79 / 4.64 s。新旧快照逐格对账 56,136 格一致、文件字节数相同 |
+| **超时后回退一次性进程把负载翻倍**（v1.44 及以前） | 守护进程忙时连不上管道，包装层回退到一次性 helper 重做同一件事：12 万格实测 `snapshot` 超时后，下一条 `write` 又起一个 `EtHelper.exe` 跑了 206 s 再超时，两个 helper 同时压 `et.exe` | v1.45 起发现本构建的 helper 进程还在就直接报 `DAEMON_BUSY`（退出码 2），不再回退一次性进程重做（实测：3 万写项的 `write -TimeoutSec 3` 占住守护进程后，下一条 `status` 25 s 后报 `DAEMON_BUSY`；期间 `Start-Daemon` 试拉的 2 个常驻 helper 连不上、约 4 s 内自行退出）；等上一条结束、关掉对话框，或 `serve -Action reset` |
+| **`restore` 逐格写回**（v1.44 及以前） | 每个差异格 `ws.Range(addr)` + 读旧 `Formula` + 写 = 4 次 COM | v1.45 把相邻同类的格（公式与值分开）合并成块：每块 3 次 COM，写前仍读一次旧 `Formula`，中途失败按块回滚；单格保持标量写入 |
+| **`search` 逐命中取地址**（v1.44 及以前） | 每个命中 `used.Cells[i,j].Address` 2 次 COM 往返，`-Max` 给大时是 O(命中数)：60 万格搜常见词（50,032 命中）实测 **133.8 s** | v1.45 命中地址本地算（原点 + 偏移）：同一查询 **6.4 s**，命中数与首格一致。默认 `-Max 50` 时本来就便宜，给大 `-Max` 前先想清楚要多少 |
+| **`clean` / `fillblanks` 在公式列上逐行问 `HasFormula`**（v1.44 及以前） | `clean` 每个变化行 3 次 COM、`fillblanks` 每个空格 2 次 | v1.45 一次整列 `Formula` 读判定公式格（`=` 开头，或错误码——与 `replace` 同口径），连续的非公式格 / 空格按块写回 |
+| **公式没变的格也会被 `restore` 重写**（v1.45 之前） | 改 1 个来水值会联动三千多个公式格，`restore` 把它们原样重写一遍：真实 113 万格、40 万公式的表上回滚 1 格实测 **83.8 s**，而且重写同一公式也回不到快照里的旧缓存值 | v1.45 起公式没变的格不写，同一文件 **16.3 s**；`restored` 只数真正改过内容的格 |
+| **文件里缓存的结果陈旧时，回滚后 `diff` 不会归零** | 真实文件实测：回滚后 `diff` 仍报 3,202 处，全是"公式没变、值变了"——文件存的公式结果与公式算出来的不一致，重算后自然对不上 | v1.45 起 `diff` 用 `recalculated` 把这类格单独计数并给一句 `recalculatedNote`；判断回滚是否成功看 `restored` 和非 `recalculated` 的那部分 |
+| **大表的快照文件很大** | 真实 113 万格的表：一次 `snapshot` 落 **33.9 MB**，每条 `write` 的自动批次快照再落 **14.9 MB**（一张大表）——20 条 write 就是 300 MB，堆在 `%LOCALAPPDATA%\wps-office-cooperate\excel-snapshots\<key>\` | 需要时手工清那个目录；「批次快照只存本批写入区域」能同时解决体积与耗时（见 `docs/perf/` 研究报告，**未做**） |
+| **多格区域取 `Range.Text` 是浪费** | WPS 对多格区域返回空串（见 v0.1），`write` 每个目标仍取 before/after 两次 | v1.45 只对单格取 `Text`；块写的 before/after 仍为空，用 `read`/`diff` 复核 |
+| **外层 PowerShell 缺 `-Mta` 的 STA 税** | 裸启动 STA 1564 ms vs `-Mta` 91 ms；`powershell -File scripts\woc.ps1 …` 整条 2.3 s，外层加 `-Mta` 0.67 s，直接 `excel.ps1 -Mta` 0.42 s | 外层命令也带 `-Mta`（SKILL.md 的完整可跑形式已补） |
+| `snapshot -Sheet` 的假告警 | `param-check` 按 `sheet` 找请求键，而快照命令写的是 `sheets`，每次报 `WARN ignored parameter -Sheet`；参数其实生效（只拍指定表 2.5 s） | v1.45 给 `snapshot` 命令加 `Sheet` 豁免 |
+
+**边界已 A/B 对照**（同一夹具分别跑 v1.44 与 v1.45，逐条命令的 JSON 与每张快照逐格比对）：合并单元格、单格 used range、稀疏块、错误值、布尔值、文本以 `=` 开头、返回空串的公式——全部一致，restore 后逐格回到快照。**真实文件**（副本，113 万格 / 676,349 非空格 / 40 万公式 / 584 处合并单元格 / 缓存结果陈旧）已实测核心命令：v1.44 `snapshot` 181.2 s 超时，v1.45 全流程 0.8–16.3 s。**没有验证的**：用户昨天那条完整工作流；`docs/perf/` 里的研究报告列了完整清单。
+

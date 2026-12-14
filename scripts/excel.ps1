@@ -573,6 +573,9 @@ $paramAliases = @{
 $paramCommandSkips = @{
     # write builds a nested item, so these never appear at the top level of the request
     'write' = @('Cell', 'Value', 'Formula', 'Expect', 'Sheet')
+    # snapshot forwards -Sheet as "sheets" (a comma list of sheet names), which the mechanical
+    # "lower-case the first letter" key lookup does not find - the parameter does work
+    'snapshot' = @('Sheet')
 }
 Invoke-WocParamCheck -ScriptRoot $PSScriptRoot -Command $Command -Bound $PSBoundParameters -Request $request `
     -Aliases $paramAliases -FormatFields $formatFields -CommandSkips $paramCommandSkips -DefaultValues @{ Index = 0; Count = 0; Max = 200; Height = 0 }
@@ -586,6 +589,6 @@ $json = $request | ConvertTo-Json -Depth 12 -Compress
 # fresh one now - a paused session must not fall back to the slow one-shot path for every command.
 # The probe is a 300 ms pipe connect against a pipe that usually exists, so this costs ~nothing.
 if ($env:WOC_NO_DAEMON -ne '1') { $null = Start-Daemon $exePath }
-$responseText = Invoke-WocDaemonFirst -Command $Command -Json $json -TimeoutSec $TimeoutSec
+$responseText = Invoke-WocDaemonFirst -Command $Command -Json $json -TimeoutSec $TimeoutSec -ExePath $exePath
 if ($null -eq $responseText) { $responseText = Invoke-WocOneShot -App 'excel' -Command $Command -ExePath $exePath -Json $json -TimeoutSec $TimeoutSec }
 exit 0

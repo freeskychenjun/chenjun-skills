@@ -1,26 +1,27 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.44
+version: 1.45
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.44（2026-11-09）**：**纯文档收口**——第四轮复测（v1.43，中位 **13 步 / 3.8 min**，基线 41.5 步）暴露的两处路标缺口补上，命令行为无变化。
+**版本 v1.45（2026-12-14）**：**Excel 大表提速**——快照/回滚从「每个非空格 2 次 COM 往返」改成整块读 + 本地算地址，命令行为、返回格式与快照文件格式都不变。
 
-- **两个 reference 的路标**：`ppt-presets.md` 只讲 `-Preset` 版式数据契约，自由摆版面（插图/文本框/色条/`batch`）要去 `ppt-json.md`——上一轮有一次因为先打开 presets 找不到 image 用法，多花 4 步 grep + 续读。
-- **字体"保不住"的真实边界**：`text`/`text -Items` 保留的是**形状级**快照；原 run 只有 `<a:latin>` 没有 `<a:ea>`（python-pptx 稿常见）或段内混排多字体时，中文仍按 WPS 回落规则显示——要钉住中文字形补一条 `format -Font 宋体`。另记 `format -Font Arial` 对纯中文 run 是**静默 no-op**（不报错）。
-- 工程结论（写进 `docs/feedback/…audit-pilot.md` §14–§15）：四版迭代后中位 **41.5 → 13 步 / 10.8 → 3.8 min**，读源码 0 步；继续"减步数"的收益已到递减点，之后按真实用户卡点做小修。
+- **大表不再超时**：`snapshot` / `write` / `fill` / `replace` / `diff` / `restore` 实测 6 万格 **107 s → 2.5 s**；12 万格原版 180 s 超时失败（放宽超时实测 225–239 s）→ **2.5–2.9 s**；60 万格 **3.5–4.8 s**。新旧快照逐格对账一致（56,136 格，文件字节数相同）。
+- **回滚与清洗改块写**：`restore` 把相邻同类的格合并成块写回（原来每格 4 次 COM，失败仍按块回滚）；`clean` / `fillblanks` 在公式列上用一次整列 `Formula` 读判定公式格、再按连续段块写（原来每行 2–3 次 COM）；`write` 写多格区域不再空取 `Range.Text`；**公式没变的格 `restore` 不再重写**（值由命令末尾的整簿重算决定），`diff` 新增 `recalculated` 计数（公式没变、只是重算导致值变）。
+- **外层命令也要带 `-Mta`**：下面「完整可跑形式」已补上——`woc.ps1` 只给内层子进程加，外层按 STA 启动每条命令白付约 1.5 s（实测裸启动 STA 1564 ms vs `-Mta` 91 ms；整条命令 2.3 s → 0.67 s）。
+- **新增 `DAEMON_BUSY`**：常驻 helper 还卡在上一条请求里（或被 WPS 对话框挡住）时直接报错，不再回退到一次性进程把同一件事重做一遍。细节 → [reference/excel-quirks.md](reference/excel-quirks.md)「v1.45 补充」。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
 **能力边界（一句话）**：只走 **WPS**（Word=Writer `KWPS.Application`，Excel=表格 `KET.Application`，PPT=演示 `KWPP.Application`，没装微软 Office 也照跑）。Word 侧所有文字改动都是**修订（track changes）**，用户能逐条接受/拒绝；Excel 与 PPT 侧改动**直写**，靠**锚点校验 + 快照**保证可核对（**这两个 app 的 Ctrl+Z 撤不回 Agent 的改动**，外部 COM 修改不进撤销栈）。
 
 > 下文 `<skill>` = 本 skill 的安装目录。命令一律按**完整可跑**形式给出：
-> `powershell -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 <word|excel|ppt> <命令> [参数]`
-> （`woc.ps1` 会自动给子进程加 `-Mta`；`word.ps1` / `excel.ps1` / `ppt.ps1` 也可直接调用，参数完全一样；`office.ps1` 只是转发到这三个脚本的遗留别名，能用但不再推荐。装有 PowerShell 7 的机器可把 `powershell` 换成 `pwsh`。）
+> `powershell -Mta -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 <word|excel|ppt> <命令> [参数]`
+> （**v1.45：外层这个 `powershell` 也要带 `-Mta`**——`woc.ps1` 只给内层子进程加，外层按 STA 启动每条命令白付约 1.5 s；`word.ps1` / `excel.ps1` / `ppt.ps1` 也可直接调用，参数完全一样；`office.ps1` 只是转发到这三个脚本的遗留别名，能用但不再推荐。装有 PowerShell 7 的机器可把 `powershell` 换成 `pwsh`。）
 > 输出只有一段 JSON：`{"ok":true,"result":{...}}` 或 `{"ok":false,"error":{"code":"...","message":"..."}}`。
 > - **调用错误的两种形态（v1.34；v1.39 起 `woc.ps1` 对形态①也兜底）**：① 命令名/参数名打错（ValidateSet 拒绝、未知参数、逗号列表被拆）时 PowerShell 在脚本正文之前就失败：**stdout 为空**、stderr 是宿主文本（含 `ParameterArgumentValidationError` / `Cannot validate argument` / `positional parameter` / `ParameterBinding`）、退出码 1；走 `woc.ps1` 时 v1.39 起会**额外补一条 `{"ok":false,"error":{"code":"BAD_ARGS","message":…,"argv":[…]}}`**（`argv` 回显真实到达的每个参数），但走 `woc.cmd` 或直接调 `*.ps1` 仍只有 stderr。**判据**：stdout 空 + 非 0 退出码 ⇒ 先怀疑参数绑定（看 `argv` 里逗号列表是否被拆成多个位置参数），改命令/参数，别当文档问题查。② 其余错误一律是 stdout 的 JSON 信封：`ok:false` + 退出码 2（`check*` 门禁为 3）。
 > 环境：Windows + WPS；首次调用会用系统自带 `csc.exe` 编译 helper（约 1 秒，之后按源码哈希缓存，不再编译）。
@@ -35,7 +36,7 @@ version: 1.44
 > **调用方式铁律（v1.17 更新）**：命令行调用优先 **`scripts\woc.ps1 <app> <命令> ...`**（v1.17 新增：不经过 cmd.exe，公式/`^`/`&`/`$` 原样到达）；只有在 cmd.exe 里调用且参数简单时才用 `scripts\woc.cmd`——**cmd.exe 会吃掉以 `=` 开头的参数并把 `^` 当转义符**，`fill/write -Formula` 走它必坏。两者都等价于 `powershell -Mta -NoProfile -ExecutionPolicy Bypass -File <app>.ps1 ...`。**必须带 `-Mta`**：
 > 本机 STA 公寓初始化要 ~2.2 s（实测 `-Sta` 2.2 s vs `-Mta` 0.13 s），而包装器并不使用 COM，
 > 带 `-Mta` 不会影响任何功能。**helper 自己是 `[STAThread]`，不要改**（WPS 自动化对象需要 STA）。
-> 不按这条走一切照样能跑，只是每条命令白付 2 秒。
+> 不按这条走一切照样能跑，只是每条命令白付 2 秒。**v1.45 补**：这条对**外层**同样成立——`powershell -File scripts\woc.ps1 …` 自己就是按 STA 启动的，实测整条命令 2.3 s，外层加 `-Mta` 后 0.67 s。
 
 > **参数写法（v1.39 更正，别过度紧张）**：中文**内容**走命令行**没问题**——实测 `-Font 微软雅黑`、`-Color "#053B58"`、中文 `-Doc "D:\报告\稿.pptx"` 全部正常（PS 5.1 只把**脚本文件本身**按 ANSI 解析，命令行参数是 UTF-16）。真正会踩的是两条：
 > ① **枚举值必须用 ASCII 别名**，如 `-Profile report\|review\|bid\|internal`（不是 `汇报`/`校审`）。ValidateSet 不匹配 = 直接绑定失败。
@@ -264,6 +265,7 @@ version: 1.44
 | `READONLY` | 文件被别处占用或是只读属性。关掉占用它的程序，或请用户另存一份再改；不要强行覆盖保存。 |
 | `ANCHOR_MISSING` | 段落编号漂移（表格也占段落号，且每行多一段）或 `expect`/`find` 与原文不符。整批**一条都没改**，先 `search`/`read` 该段核对编号与原文再来；并发协作时先怀疑"人刚改了这段"。 |
 | `BUSY` / `TIMEOUT` | 用户正在打字、或有对话框/弹窗挡着。**v1.32 起 helper 装了 OLE 消息过滤器**：WPS 拒绝调用时会以 **150 ms 间隔自动重试、最多 6 s**，仍不行才报 `BUSY`（可重试）——所以看到 `BUSY` 说明"已经等过 6 秒还忙"，等用户停手再发，别连发。`TIMEOUT` 是等你设的 `-TimeoutSec`。 |
+| `DAEMON_BUSY`（v1.45） | 常驻 helper 进程还在，但没有应答这一条请求：它还卡在上一条请求里，或被 WPS 对话框挡在 COM 调用里。**不再回退到一次性进程**重做一遍（那只会把负载翻倍、两条都超时；`Start-Daemon` 仍会按原设计试拉常驻 helper，连不上就几秒内自行退出）——等上一条命令结束、关掉对话框，或 `serve -Action reset` 后重发。 |
 | `COM_ERROR: RPC 服务器不可用 (0x800706BA)`（实测） | 有人**在 daemon 还活着时把 WPS 进程杀了**（或 WPS 崩溃），常驻 helper 握着的是死引用，之后每条命令都报这个 | 三端各跑一次 `serve -Action stop` 把 daemon 停掉，下一条命令会重新拉起并重连；**不要**反复重试同一条命令 |
 | 打开即 `COM_ERROR` / 文件读不出来 | 多半是密文且不归 WPS 管（例如离线脚本写出的）。让用户在 WPS 里打开一次（驱动会透明解密），或按 [reference/encryption.md](reference/encryption.md) 先解密。注意：helper **不产出** `ENCRYPTED` 码。 |
 | `open` 返回 `multiInstanceWarning` | 文档可能同时开在另一个 WPS 实例里（本 skill 只能接到第一个注册实例）。请用户在 WPS 里关掉另一份再继续，否则两份会互相覆盖。 |
@@ -307,11 +309,11 @@ version: 1.44
 | `open` | `-Doc <路径> [-Show] [-ReadOnly] [-NoHint]` | 已开则复用，未开则打开；返回工作表清单与各自 usedRange。**v1.11 起自动给窗口标签打「〔AI接管中〕」接管标记**（`hint.caption`；用 `wb.Windows(1).Caption`，WPS 表格里 `wb.ActiveWindow` 常为 null） |
 | `new` | `-Doc <路径> [-Show] [-Overwrite] [-NoHint]` | **新建空白工作簿并落盘**：`Workbooks.Add` + `SaveAs`（.xlsx/.xls/.csv/.xlsm 按扩展名选格式），已打开并打接管标记。文件已存在时拒绝（`EXISTS`），`-Overwrite` 才替换；**目标正开在 WPS 里则拒绝**（`IN_USE`，先 `close`）。`open` 对不存在的路径报 `NOT_OPEN`，要造新表用这条，**不要**再自己写 openpyxl |
 | `read` | `-Doc` `[(-Sheet 名 \| -Range "Sheet1!A1:F40")] [-Profile]` | 不带选项=工作簿概览；带 Sheet=读该表 used range（值 + 公式）；`>60 行或 >15 列`自动改列概况，要局部全量用 `-Range`。**v1.29 概况增强**：每列多了 `letter/header`、`numbers/dates/texts/blanks/errors`、`dateFrom/dateTo`、`farAbove`（离群 q3+3·IQR、命中 ≤5% 才报）、`distinct/topValues/repeats`，以及 **`look:[…]`**（`n with stray spaces`、`n number(s) written as text`、`n date(s) written as text`、`mixed numbers and text`、`n error value(s)`）；顶层加 `dataRows/emptyRows/duplicateRows`；**日期列按 `NumberFormat` 判定、值直接从序列号转成 `yyyy-MM-dd`**；错误值改成 `#DIV/0!`/`#N/A`/`#REF!` 等可读码。**拿到概况先看 `look`，再决定跑哪条 `clean`** |
-| `write` | `-Doc -Items <json>`（或单格 `-Cell B3 -Value x / -Formula "=..."`） | **批量写**（见下）：原子批、`expect` 锚校验、中途失败回滚，每格返回 before→after；**批内自动挂起重算+屏幕刷新，批末一次重算**（大表写几千格不产生重算风暴） |
+| `write` | `-Doc -Items <json>`（或单格 `-Cell B3 -Value x / -Formula "=..."`） | **批量写**（见下）：原子批、`expect` 锚校验、中途失败回滚，每格返回 before→after；**批内自动挂起重算+屏幕刷新，批末一次重算**（大表写几千格不产生重算风暴）。**v1.45**：多格区域不再空取 `Range.Text`（WPS 本来就返回空串），块写的 before/after 仍为空，用 `read`/`diff` 复核 |
 | `fill` | `-Doc -Range D2:D5000 [-Sheet] -Formula "=B2*C2"` | **整列填公式**：首格写一次 + 原生 FillDown（2000 行约 2 秒，含进程启动）；比逐格 write 快几个量级，大表必用。**v1.29 起返回 `errors:[{cell,code}]`**（写完即告 `#DIV/0!` 这类错误格，不用等用户发现） |
 | `replace` | `-Find "旧" [-Replace "新"]`（省略 = 删除）`[-Sheet] [-Range A1:F200] [-Column 表头\|字母] [-Whole] [-MatchCase] [-Regex] [-DryRun] [-Max N] [-All]` | **内存块替换**：一次块读 → 本地逐格替换 → 只写真正变化的格，**绝不走 `Range.Replace`**（WPS 会在刚写进去的文本上二次替换，`P→P-` 得 `P--`；我们单遍扫描，实测 `PP→P-P-`）。返回 `scanned/changed/byColumn/samples/formulaCellsSkipped/numericMatchesLeftAlone/truncated` + `preSnapshot`（可 `diff -Since`/`restore -Since`）。**公式格永不写**；**数字/日期格不改成文本**（`-Find 0` 想改数字列会给 `changed:0` + `numericMatchesLeftAlone:N`）；`-DryRun` 与实跑同一套判据；规则不自匹配时幂等（第二次 `changed:0`） |
-| `clean` | `-Column 表头\|C`（或 `-Columns "A,C"`）`[-To number\|date\|text] [-Casing upper\|lower\|proper] [-Remove "元,["] [-Map '{"是":"Y"}'] [-Year 2025] [-NoSpaces] [-NumberFormat]` | **清洗列**：去多余空格（含全角/制表符）、去指定字样、大小写、取值改名；`-To number` 认 `¥1,299`/`89元`/`10%`/`12 件`，`-To date` 认 `2025/3/1`/`2025.03.01`/`20250301`/`2025年3月1日`/`3月1日`（**年份取整列众数**，可用 `-Year` 指定）。返回每列 `changed`/`notReadable`（读不成的格 + 前 5 个地址与原文）/`valuesNow`；**有公式的列只写非公式格** |
-| `fillblanks` | `-Column 水位`（或 `-Columns`）`-With 0\|above\|mean\|median\|mode` | **补空格**：填固定值 / 上一格 / 均值 / 中位数 / 众数（报告附表"同上"高频） |
+| `clean` | `-Column 表头\|C`（或 `-Columns "A,C"`）`[-To number\|date\|text] [-Casing upper\|lower\|proper] [-Remove "元,["] [-Map '{"是":"Y"}'] [-Year 2025] [-NoSpaces] [-NumberFormat]` | **清洗列**：去多余空格（含全角/制表符）、去指定字样、大小写、取值改名；`-To number` 认 `¥1,299`/`89元`/`10%`/`12 件`，`-To date` 认 `2025/3/1`/`2025.03.01`/`20250301`/`2025年3月1日`/`3月1日`（**年份取整列众数**，可用 `-Year` 指定）。返回每列 `changed`/`notReadable`（读不成的格 + 前 5 个地址与原文）/`valuesNow`；**有公式的列只写非公式格**（v1.45：公式格由一次整列 `Formula` 读判定，连续的非公式格按块写回，不再逐行问 `HasFormula`） |
+| `fillblanks` | `-Column 水位`（或 `-Columns`）`-With 0\|above\|mean\|median\|mode` | **补空格**：填固定值 / 上一格 / 均值 / 中位数 / 众数（报告附表"同上"高频）；公式列按连续段块写（v1.45） |
 | `dedupe` | `[-Columns "站码,日期"] [-Range]` | **去重复行**：键列相同（省略 = 整行相同）只留第一行；**真删行**，删前 `snapshot` |
 | `deletewhere` | `-Column 流量 -Cond "<" -Value 0`；`-Cond blank`（省略 `-Column` = 删整行为空的行）；`-Cond in -InValues "a,b"` | **按条件删行**：`blank\|=\|<>\|>\|<\|>=\|<=\|contains\|text\|error\|in`；**自底向上合并区间一次 `Delete`**（不是逐行删），返回删了哪些行 |
 | `sort` | `-By "流量:desc,站码"`（或 `-Column 流量 -Order desc`）`[-NoHeader]` | **就地表排序**：公式与格式随行走，不破坏联动 |
@@ -321,7 +323,7 @@ version: 1.44
 | `pivot` | `-Range A1:F2000 -Rows 站点 [-Columns 月份] -Agg "流量:sum,水位:average" [-Filters] [-Group "日期:month\|quarter\|year"] [-SortBy "合计：流量:desc"] [-Name 透视表] [-To "某表!A3"]` | **透视表**：结果网格**随返回值一起回**（`rows:[[行号,值…]]`，前 40 行 × 14 列），不用再 `read`；默认新建工作表「透视表」落在 A3。源区域每列必须有表头。**v1.31**：`-Group` 已实测——WPS 12.1 **原生支持**按日期分月/季/年（24 行实测：月 110…1320 总计 8580、季 660/1650/2640/3630、年 780/7800，全与手算一致），返回 `groupMode`（`none\|native\|failed`）+ `group{field,by,mode}`；**文本日期会失败**（WPS 抛「选定区域不能分组。」）→ `failed` + `notes` 给降级配方（加 `=YEAR()`/`TEXT(日期,"yyyy-mm")`/`"Q"&ROUNDUP(MONTH()/3,0)` 辅助列再按辅助列透视；辅助列是数据源、建完不能删） |
 | `sheet` | `-Doc -Action list\|add\|rename\|delete\|activate [-Name] [-NewName]` | 工作表增删改名 + **`activate`把某张表变成活动表**（用户看得见、且依赖 ActiveSheet 的老操作也跟它走）；以前只能裸 COM `Worksheets.Item(n).Activate()` 逃生 |
 | `comment` | `-Action list`；加：`-Cell D5 (-Text "短文" \| -TextFile <txt>)`；删：`-Action delete -All` | 单元格批注（校审指认用；中文长文走文件避开引号转义） |
-| `search` | `-Doc -Text <词> [-Sheet 名] [-Max 50] [-Case]` | **找格**：跨表搜值和公式，返回命中格/值/公式（定位用这个，别整表 read） |
+| `search` | `-Doc -Text <词> [-Sheet 名] [-Max 50] [-Case]` | **找格**：跨表搜值和公式，返回命中格/值/公式（定位用这个，别整表 read）。**v1.45**：命中格地址本地计算，`-Max` 给大时不再逐命中问 COM（60 万格 5 万命中 134 s → 6.4 s） |
 | `selection` | `-Doc` | **读用户当前选中的区域**：sheet/range/行列数/值（≤400 格直接带值）——用户说"就改我选的这块"时用；选在别的窗口报 NOT_OPEN |
 | `rows` / `cols` | `-Doc [-Sheet] -Action insert\|delete -Index N [-Count M]` | 插入/删除 N 起的 M 行（列）——结构编辑；**先 snapshot**（可回滚），公式由表格自动调整 |
 | `render` | `-Doc [-Sheet] [-Range] -Out <目录> [-Width 1100]` **`[-IncludeCharts]`** | 区域 `CopyPicture(xlScreen)` → PNG。**语义（v1.17 实测修正）**：图里**会**包含与该区域相交的浮动图表（A1:H52 有两张图 → 都拍到；A1:H10 无重叠 → 一张也没有），但**不含区域之外的**图表。`-IncludeCharts` 把视图自动扩到覆盖该表**全部**图表再出图（返回 `chartsIncluded` 与每张图 `left/top`）——有图表的表用它，**一次成图，不要再截桌面**。**v1.32：render 前后会保存/恢复你的剪贴板**（`CopyPicture` 用完不吞你复制的内容，且恢复的内容不进 Win+V 历史） |
@@ -332,9 +334,9 @@ version: 1.44
 | `validate` | `-Range H2:H200 -List "是,否,待定"` | **数据验证下拉**（v1.29，≤255 字符、值里不能含逗号；区域源未做） |
 | `table` | `-Range A1:F21 [-Name 站点表] [-Style TableStyleMedium2]` | **建成 ListObject 表**：纹行 + 筛选箭头 + 列名可当名字用；已是表则只改样式/名字。⚠️ 表内不能 `filter`（见下方限制表） |
 | `format` | `-Doc -Range A1:D1 [-Sheet] + 格式项`；**多区域：`-Range "A4:E4;A13:E13;A27:E27"`（分号，v1.17）**；**每块不同格式：`-Items <json>`（v1.18，见下）** | 字体/字号/加粗/颜色/填充/对齐/数字格式/列宽/行高/框线/换行。一次调用排完整版，别再逐块串行（实测 26 次 ≈ 20 s）。**关掉某项用 `-NoBold/-NoItalic/-NoUnderline/-NoWrap`**（v1.17：`-Bold:$false` 过不了 `powershell -File` 的参数解析）。**v1.18 起 `-Color`/`-FillColor` 的 RGB 通道已修正**（之前红蓝互换） |
-| `snapshot` | `-Doc [-Sheet 名1,名2] [-Out <路径>]` | 存工作表的值+公式快照（默认全部表；大表用 `-Sheet` 限定范围，diff/restore 也只在该范围内比对/回滚，不碰未覆盖的表；默认存 %LOCALAPPDATA%，`-Out` 随文档带走）。**没有 `-Tag`**——那是 Word 侧参数，Excel 别照抄，传了会报参数绑定错误 |
-| `diff` | `-Doc [-Since 快照路径\|last]` | 和快照比：哪些格改了（before→after，含公式联动）、哪些增删——**人改的和 Agent 改的都算** |
-| `restore` | `-Doc [-Since 快照路径\|last] [-Cells "Sheet1!C2,Sheet1!E2"] [-KeepExtras]` | **一键撤回**：把工作簿还原到快照状态（只改有差异的格；快照后新增的非空格默认清空，`-KeepExtras` 保留）。`-Cells` = **选择性回滚**，只还原点名的格（快照中没有的点名格清空），其余一切——包括人改的——原样保留。只还原内存，`diff` 验证后再决定 `save` 或不保存直接 `close` |
+| `snapshot` | `-Doc [-Sheet 名1,名2] [-Out <路径>]` | 存工作表的值+公式快照（默认全部表；大表用 `-Sheet` 限定范围，diff/restore 也只在该范围内比对/回滚，不碰未覆盖的表；默认存 %LOCALAPPDATA%，`-Out` 随文档带走）。**没有 `-Tag`**——那是 Word 侧参数，Excel 别照抄，传了会报参数绑定错误。**v1.45**：改为整块读 + 本地算地址（原来每个非空格 2 次 COM 往返），6 万格 107 s → 2.5 s，10 万格以上不再撞 180 s 超时；`write`/`fill`/`replace` 的自动批次快照同走这条路径 |
+| `diff` | `-Doc [-Since 快照路径\|last]` | 和快照比：哪些格改了（before→after，含公式联动）、哪些增删——**人改的和 Agent 改的都算**。**v1.45**：返回多一个 `recalculated`——公式没变、只是重算导致值变的格数（上游改动，或文件里缓存的结果本就陈旧）；这类格 `restore` 不写 |
+| `restore` | `-Doc [-Since 快照路径\|last] [-Cells "Sheet1!C2,Sheet1!E2"] [-KeepExtras]` | **一键撤回**：把工作簿还原到快照状态（只改有差异的格；快照后新增的非空格默认清空，`-KeepExtras` 保留）。`-Cells` = **选择性回滚**，只还原点名的格（快照中没有的点名格清空），其余一切——包括人改的——原样保留。只还原内存，`diff` 验证后再决定 `save` 或不保存直接 `close`。**v1.45**：相邻同类的格合并成块写回（每格 4 次 COM → 每块 3 次），中途失败仍按块回滚；**公式没变的格不重写**（重写同一公式也回不到旧缓存值，值由命令末尾的整簿重算决定）——实测 40 万公式的表上回滚 1 格 83.8 s → 16.3 s，`restored` 只数真正改过内容的格 |
 | `calc` | `-Doc` | 全簿重算 |
 | `save` | `-Doc [-As <路径>]` | 保存 / 另存（.xlsx/.xls/.csv/.xlsm；`.pdf` = 整簿导出 PDF） |
 | `close` | `-Doc [-Save]` | 关闭；无其它工作簿时退出实例，回报进程数 |
@@ -513,6 +515,7 @@ v1.17 已经把最常触发的两处逃生需求做成命令（`sheet -Action ac
 | `READONLY` | 文件被占用或只读打开。让用户关掉占用程序或另存，不要强写。 |
 | `ANCHOR_MISSING` | `expect` 与该格当前显示不符（人刚改了 / 定位错表）。整批没改，重新 `read`/`write` 核对。 |
 | `BUSY` / `TIMEOUT` | 用户正在单元格里输入、或有对话框挡着。**v1.32 起 helper 装了 OLE 消息过滤器**：WPS 拒绝调用时自动以 150 ms 间隔重试、最多 **6 s**，仍不行才报 `BUSY`——看到它就说明"等过 6 秒还忙"，等用户停手再发。Excel 忙码另补了 `0x800AC472`。 |
+| `DAEMON_BUSY`（v1.45） | 常驻 helper 进程还在，但没有应答这一条请求：它还卡在上一条请求里（v1.44 及以前大表快照动辄 100 s+，最容易撞上），或被 WPS 对话框挡在 COM 调用里。**不再回退到一次性进程**重做一遍（`Start-Daemon` 仍会按原设计试拉常驻 helper，连不上就几秒内自行退出）——等上一条命令结束、关掉对话框，或 `serve -Action reset` 后重发。 |
 | 文件打不开/读不出 | 多半是密文且无白名单进程可读。让用户在 WPS 里打开一次（驱动透明解密），或按 [reference/encryption.md](reference/encryption.md) 处理。 |
 | `write` 报 rolled back | 批中途 COM 失败已自动还原；看错误信息，通常用户正好在编辑。重试或分小批。 |
 | 中文乱码 | 控制台代码页问题；本 skill 输出已是 UTF-8，若外层管道乱码，先 `[Console]::OutputEncoding=[Text.Encoding]::UTF8`。 |
@@ -980,6 +983,7 @@ ppt diff -Doc 稿.pptx -Since pre
 | `replace` 的 `skipped[].reason=cross-paragraph` | 匹配跨了段落标记（替换会把两段并成一段）；缩小 `-Find` 或手工改这两处 |
 | `replace` 的 `skipped[].reason=unverified-span` | 写入前回读到的不是原匹配文字（通常是合并单元格被重复寻址，或用户同时手改了）；**没写入是好事**，`read` 后手工补 |
 | `ANCHOR_MISSING` | 形状当前文字与 `expect` 不符（人刚改了/定位错形状）。整批没改，重新 `read` 核对形状名。 |
+| `DAEMON_BUSY`（v1.45） | 常驻 helper 进程还在，但没有应答这一条请求：它还卡在上一条请求里，或被 WPS 对话框挡在 COM 调用里。**不再回退到一次性进程**重做一遍（`Start-Daemon` 仍会按原设计试拉常驻 helper，连不上就几秒内自行退出）——等上一条命令结束、关掉对话框，或 `serve -Action reset` 后重发。 |
 | `render` 报 `COM_ERROR`（clipboard） | 多半是弹了对话框占住剪贴板，或刚 Copy 完还没就绪。关掉对话框重试。 |
 | 同页形状重名（旧稿"文本框 1"满天飞） | `-Shape` 会命中第一个；用 `-ShapeIdx`（read 里的 i 列）或先 `format` 不行就 `textbox -Name` 加命名框替代。 |
 | 图片插入后糊/字小 | `render` 目检；图小于页宽 20% 时结果里会点名提醒。 |

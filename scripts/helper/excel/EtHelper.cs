@@ -1302,10 +1302,16 @@ internal static partial class Program
             int rows = (int)used.Rows.Count, cols = (int)used.Columns.Count;
             object[,] values = ReadValues(used);
             object[,] formulas = inFormulas ? ReadValues0(used.Formula) : null;
+            // A hit used to cost two COM round trips for its address (Cells[i,j].Address), so a
+            // common word on a big sheet with a large -Max was O(hits): 50k hits on a 600k-cell
+            // sheet ran for well over a minute. The address follows from the used range's origin.
+            int row0 = 0, col0 = 0;
+            try { row0 = (int)used.Row; col0 = (int)used.Column; } catch (Exception) { row0 = 0; col0 = 0; }
+            string[] letters = new string[cols + 1];
+            if (row0 > 0 && col0 > 0) for (int j = 1; j <= cols; j++) letters[j] = ColLetter(col0 + j - 1);
             for (int i = 1; i <= rows && total < max; i++)
                 for (int j = 1; j <= cols && total < max; j++)
                 {
-                    string addr = null;
                     object v = values[i, j];
                     string vs = v == null ? "" : Convert.ToString(v, CultureInfo.InvariantCulture);
                     bool hit = vs.IndexOf(text, cmp) >= 0;
@@ -1317,7 +1323,9 @@ internal static partial class Program
                         if (fs != null && fs.StartsWith("=", StringComparison.Ordinal)) hit = fs.IndexOf(text, cmp) >= 0;
                     }
                     if (!hit) continue;
-                    if (addr == null) addr = Convert.ToString(TryGet(() => (object)used.Cells[i, j].Address[false, false], ""), CultureInfo.InvariantCulture);
+                    string addr = letters[j] != null
+                        ? letters[j] + (row0 + i - 1).ToString(CultureInfo.InvariantCulture)
+                        : Convert.ToString(TryGet(() => (object)used.Cells[i, j].Address[false, false], ""), CultureInfo.InvariantCulture);
                     Dictionary<string, object> one = new Dictionary<string, object>();
                     one["sheet"] = sheetName;
                     one["cell"] = addr;
@@ -1833,6 +1841,7 @@ internal static partial class Program
         public bool IsFormula;
         public string Expect;
         public object OldFormula;   // captured for rollback (Formula restores value+formula)
+        public bool Single = true;  // one cell: Range.Text has a value; a block never does
     }
 
     /// <summary>Capture the given sheets and store as a numbered batch snapshot. Cheap:
@@ -1957,8 +1966,8 @@ internal static partial class Program
             try
             {
                 int rows = (int)t.Range.Rows.Count, cols = (int)t.Range.Columns.Count;
-                if (rows == 1 && cols == 1) t.OldFormula = t.Range.Formula;
-                else t.OldFormula = t.Range.Formula;
+                t.Single = rows == 1 && cols == 1;
+                t.OldFormula = t.Range.Formula;
             }
             catch (Exception) { t.OldFormula = null; }
         }
@@ -1970,8 +1979,10 @@ internal static partial class Program
         {
             foreach (WriteTarget t in targets)
             {
-                object before;
-                try { before = t.Range.Text; } catch (Exception) { before = null; }
+                // A multi-cell range has no display text at all (WPS answers an empty string), so
+                // the before/after read is two wasted COM calls there; verify a block with read/diff.
+                object before = null;
+                if (t.Single) { try { before = t.Range.Text; } catch (Exception) { before = null; } }
                 if (t.IsFormula) t.Range.Formula = (string)t.NewValue;
                 else if (t.NewValue is object[,]) t.Range.Value2 = (object[,])t.NewValue;
                 else t.Range.Value2 = t.NewValue;
@@ -1980,8 +1991,8 @@ internal static partial class Program
                 one["sheet"] = t.SheetName;
                 one["cell"] = t.Address;
                 one["before"] = before == null ? "" : Convert.ToString(before, CultureInfo.InvariantCulture);
-                object afterObj;
-                try { afterObj = t.Range.Text; } catch (Exception) { afterObj = null; }
+                object afterObj = null;
+                if (t.Single) { try { afterObj = t.Range.Text; } catch (Exception) { afterObj = null; } }
                 one["after"] = afterObj == null ? "" : Convert.ToString(afterObj, CultureInfo.InvariantCulture);
                 if (t.IsFormula) one["formula"] = (string)t.NewValue;
                 applied.Add(one);
@@ -2611,7 +2622,16 @@ internal static partial class Program
             object[,] values = ReadValues(range);
             object[,] formulas = ReadValues0(range.Formula);
             Dictionary<string, object> cells = new Dictionary<string, object>();
+            // The address of cell (i,j) is row0+i-1 / col0+j-1 by construction. Asking COM for it
+            // (Cells[i,j].Address = two round trips per cell) made a snapshot cost O(cells): 1.86 ms
+            // per non-empty cell on WPS 12.1, i.e. 107 s for 60k cells and a 180 s wrapper TIMEOUT
+            // above ~100k. Asking once for the origin turns the same work into two bulk reads.
+            int row0 = (int)range.Row, col0 = (int)range.Column;
+            string[] letters = new string[cols + 1];
+            for (int j = 1; j <= cols; j++) letters[j] = ColLetter(col0 + j - 1);
             for (int i = 1; i <= rows; i++)
+            {
+                string rowText = (row0 + i - 1).ToString(CultureInfo.InvariantCulture);
                 for (int j = 1; j <= cols; j++)
                 {
                     object v = values[i, j]; object f = formulas[i, j];
@@ -2622,8 +2642,9 @@ internal static partial class Program
                     Dictionary<string, object> cell = new Dictionary<string, object>();
                     if (hasV) cell["v"] = JsonCellValue(v);
                     if (hasF) cell["f"] = fs;
-                    cells[(string)range.Cells[i, j].Address[false, false]] = cell;
+                    cells[letters[j] + rowText] = cell;
                 }
+            }
             Dictionary<string, object> sheetCap = new Dictionary<string, object>();
             sheetCap["name"] = name;
             sheetCap["used"] = address;
@@ -2719,6 +2740,7 @@ internal static partial class Program
         Dictionary<string, CellState> after = FlattenSnapshot(cap);
 
         List<object> changed = new List<object>();
+        int recalculated = 0;
         foreach (KeyValuePair<string, CellState> kv in after)
         {
             CellState was;
@@ -2739,6 +2761,9 @@ internal static partial class Program
                 one["before"] = was.V; one["after"] = now.V;
                 if (now.F != null) one["formula"] = now.F;
                 changed.Add(one);
+                // Formula untouched, value moved: the workbook recalculated (an upstream edit, or
+                // cached results in the file that were stale). restore does not write these cells.
+                if (was.F != null && was.F == now.F) recalculated++;
             }
         }
         foreach (KeyValuePair<string, CellState> kv in before)
@@ -2758,6 +2783,11 @@ internal static partial class Program
         r["changes"] = changed.Count > max ? changed.GetRange(0, max) : changed;
         r["totalChanges"] = changed.Count;
         if (changed.Count > max) r["truncated"] = true;
+        if (recalculated > 0)
+        {
+            r["recalculated"] = recalculated;
+            r["recalculatedNote"] = "this many of the changes are formula cells whose formula is untouched: the value moved because the workbook recalculated (an upstream edit, or cached results that were stale in the file). restore rewrites the real edits and recalculates, so these cells do not go back to the cached number.";
+        }
         return r;
     }
 
@@ -2804,7 +2834,7 @@ internal static partial class Program
             if (!inSnap) extraSheets.Add(kv.Key);
         }
 
-        // plan: list of {ws, addr, isFormula, payload}
+        // plan: list of {ws, sheet, addr, isFormula, payload}
         List<object[]> plan = new List<object[]>();
         List<object> skippedMissingSheet = new List<object>();
         // Selective mode: -Cells "Sheet1!C2,Sheet1!E2" restores ONLY those cells (from the
@@ -2830,12 +2860,12 @@ internal static partial class Program
                 CellState was;
                 if (before.TryGetValue(key, out was))
                 {
-                    if (was.F != null) plan.Add(new object[] { ws, addr, true, was.F });
-                    else plan.Add(new object[] { ws, addr, false, was.V });
+                    if (was.F != null) plan.Add(new object[] { ws, sh, addr, true, was.F });
+                    else plan.Add(new object[] { ws, sh, addr, false, was.V });
                 }
                 else
                 {
-                    plan.Add(new object[] { ws, addr, false, "" });
+                    plan.Add(new object[] { ws, sh, addr, false, "" });
                     clearedSelective++;
                 }
             }
@@ -2847,10 +2877,17 @@ internal static partial class Program
             CellState cur;
             bool exists = now.TryGetValue(kv.Key, out cur);
             if (exists && SameV(was.V, cur.V) && was.F == cur.F) continue;
+            // A formula cell whose formula is untouched needs no write: its value moved only
+            // because something upstream changed (or because the file's cached results were
+            // stale), and writing the same formula back cannot bring the old cached number back -
+            // the recalculation at the end of this command decides the value. Rewriting thousands
+            // of untouched formulas is what made a one-cell restore take 84 s on a real
+            // 400k-formula workbook (measured 2026-12-14).
+            if (exists && was.F != null && was.F == cur.F) continue;
             dynamic ws;
             if (!sheetMap.TryGetValue(was.Sheet, out ws)) { skippedMissingSheet.Add(kv.Key); continue; }
-            if (was.F != null) plan.Add(new object[] { ws, was.Cell, true, was.F });
-            else plan.Add(new object[] { ws, was.Cell, false, was.V });
+            if (was.F != null) plan.Add(new object[] { ws, was.Sheet, was.Cell, true, was.F });
+            else plan.Add(new object[] { ws, was.Sheet, was.Cell, false, was.V });
         }
         int cleared = 0;
         if (!keepExtras && !selective)
@@ -2861,7 +2898,7 @@ internal static partial class Program
                 if (kv.Value.V == null || SameV(kv.Value.V, "")) continue; // already empty
                 dynamic ws;
                 if (!sheetMap.TryGetValue(kv.Value.Sheet, out ws)) continue;
-                plan.Add(new object[] { ws, kv.Value.Cell, false, "" });
+                plan.Add(new object[] { ws, kv.Value.Sheet, kv.Value.Cell, false, "" });
                 cleared++;
             }
         }
@@ -2874,43 +2911,53 @@ internal static partial class Program
             return none;
         }
 
-        // capture old formulas for rollback, then write all
-        object[] old = new object[plan.Count];
-        for (int k = 0; k < plan.Count; k++)
-        {
-            dynamic ws = (dynamic)plan[k][0]; string addr = (string)plan[k][1];
-            try { old[k] = ws.Range(addr).Formula; } catch (Exception) { old[k] = null; }
-        }
+        // A restore used to touch every differing cell on its own: Range + Formula (the rollback
+        // copy) + write = 4 COM calls per cell, so 10k changed cells took about half a minute.
+        // Neighbouring cells of the same kind go back as blocks here: 3 calls per block, whatever
+        // its size. Each block still captures its own previous Formula first, so a failure halfway
+        // through rolls back exactly what was written.
+        List<object[]> runs = BuildRestoreRuns(plan);
+        List<object[]> done = new List<object[]>();   // {ws, address, oldFormula, cells}
         int written = 0;
         PerfState perf = PerfOn();
         try
         {
-            for (int k = 0; k < plan.Count; k++)
+            foreach (object[] run in runs)
             {
-                dynamic ws = (dynamic)plan[k][0]; string addr = (string)plan[k][1];
+                dynamic ws = (dynamic)run[0];
+                string addr = (string)run[1];
                 dynamic range = ws.Range(addr);
-                if ((bool)plan[k][2]) range.Formula = (string)plan[k][3];
-                else
+                object old = null;
+                try { old = range.Formula; } catch (Exception) { old = null; }
+                done.Add(new object[] { ws, addr, old, run[4] });
+                object[,] block = run[3] as object[,];
+                if (block != null)
                 {
-                    object v = plan[k][3];
-                    if (v is long) range.Value2 = (double)(long)v;
-                    else if (v is double) range.Value2 = (double)v;
-                    else if (v == null) range.Value2 = "";
-                    else range.Value2 = Convert.ToString(v, CultureInfo.InvariantCulture);
+                    if ((bool)run[2]) range.Formula = block;
+                    else range.Value2 = block;
                 }
-                written++;
+                else if ((bool)run[2]) range.Formula = (string)run[5];
+                else range.Value2 = WriteValue(run[5]);
+                written += (int)run[4];
             }
         }
         catch (Exception e)
         {
-            int rolledBack = 0;
-            for (int k = written - 1; k >= 0; k--)
+            int rolledBack = 0, rolledCells = 0;
+            for (int k = done.Count - 1; k >= 0; k--)
             {
-                dynamic ws = (dynamic)plan[k][0]; string addr = (string)plan[k][1];
-                try { if (old[k] != null) { ws.Range(addr).Formula = old[k]; rolledBack++; } }
+                try
+                {
+                    if (done[k][2] != null)
+                    {
+                        ((dynamic)done[k][0]).Range((string)done[k][1]).Formula = done[k][2];
+                        rolledBack++;
+                        rolledCells += (int)done[k][3];
+                    }
+                }
                 catch (Exception) { }
             }
-            throw new Fail("COM_ERROR", "restore stopped after " + written + " cell(s): " + Clean(e.Message) + "; rolled back " + rolledBack + " cell(s)");
+            throw new Fail("COM_ERROR", "restore stopped after " + written + " cell(s): " + Clean(e.Message) + "; rolled back " + rolledCells + " cell(s) in " + rolledBack + " block(s)");
         }
         finally { PerfOff(perf); }
 
@@ -2923,6 +2970,103 @@ internal static partial class Program
         if (extraSheets.Count > 0) r["extraSheets"] = extraSheets;
         r["note"] = "workbook restored in memory only - run diff to verify, then save to persist (or close without -Save to discard the restore itself)";
         return r;
+    }
+
+    private sealed class RestoreCell { public int Row; public int Col; public int Index; }
+
+    /// <summary>"C2", "AA100", "$C$2" -> row and column; false for anything that is not one cell.</summary>
+    private static bool ParseA1(string addr, out int row, out int col)
+    {
+        row = 0; col = 0;
+        if (addr == null) return false;
+        string s = addr.Replace("$", "");
+        int i = 0;
+        while (i < s.Length && ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')))
+        {
+            col = col * 26 + (char.ToUpperInvariant(s[i]) - 'A' + 1);
+            i++;
+        }
+        if (i == 0 || i == s.Length) return false;
+        for (; i < s.Length; i++)
+        {
+            if (s[i] < '0' || s[i] > '9') return false;
+            row = row * 10 + (s[i] - '0');
+            if (row > 1048576) return false;
+        }
+        return row >= 1 && col >= 1 && col <= 16384;
+    }
+
+    /// <summary>A snapshot value as the thing COM wants on write (same rules the cell-by-cell path used).</summary>
+    private static object WriteValue(object v)
+    {
+        if (v is long) return (double)(long)v;
+        if (v is double) return (double)v;
+        if (v == null) return "";
+        return Convert.ToString(v, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Merge planned cells into blocks: same sheet, same kind (formula or plain value),
+    /// neighbours in a row, and identical runs stacked on consecutive rows. Returns
+    /// {ws, address, isFormula, block | null, cells, payload for a block-less entry}.</summary>
+    private static List<object[]> BuildRestoreRuns(List<object[]> plan)
+    {
+        Dictionary<string, List<RestoreCell>> buckets = new Dictionary<string, List<RestoreCell>>(StringComparer.OrdinalIgnoreCase);
+        List<object[]> raw = new List<object[]>();
+        for (int k = 0; k < plan.Count; k++)
+        {
+            object[] one = plan[k];
+            int row, col;
+            if (!ParseA1((string)one[2], out row, out col)) { raw.Add(one); continue; }
+            string key = (string)one[1] + "\u0001" + ((bool)one[3] ? "F" : "V");
+            List<RestoreCell> list;
+            if (!buckets.TryGetValue(key, out list)) { list = new List<RestoreCell>(); buckets[key] = list; }
+            list.Add(new RestoreCell { Row = row, Col = col, Index = k });
+        }
+        List<object[]> runs = new List<object[]>();
+        foreach (KeyValuePair<string, List<RestoreCell>> bucket in buckets)
+        {
+            List<RestoreCell> list = bucket.Value;
+            list.Sort(delegate(RestoreCell x, RestoreCell y)
+            {
+                int byRow = x.Row.CompareTo(y.Row);
+                return byRow != 0 ? byRow : x.Col.CompareTo(y.Col);
+            });
+            List<int[]> strips = new List<int[]>();   // {row, colFrom, colTo, first position in list}
+            for (int i = 0; i < list.Count; )
+            {
+                int j = i;
+                while (j + 1 < list.Count && list[j + 1].Row == list[i].Row && list[j + 1].Col == list[j].Col + 1) j++;
+                strips.Add(new int[] { list[i].Row, list[i].Col, list[j].Col, i });
+                i = j + 1;
+            }
+            for (int p = 0; p < strips.Count; )
+            {
+                int q = p;
+                while (q + 1 < strips.Count && strips[q + 1][0] == strips[q][0] + 1
+                    && strips[q + 1][1] == strips[p][1] && strips[q + 1][2] == strips[p][2]) q++;
+                int row1 = strips[p][0], row2 = strips[q][0], col1 = strips[p][1], col2 = strips[p][2];
+                int nr = row2 - row1 + 1, nc = col2 - col1 + 1;
+                object[,] block = new object[nr, nc];   // 0-based, exact size: what COM expects on write
+                object[] first = plan[list[strips[p][3]].Index];
+                bool isFormula = (bool)first[3];
+                for (int s = p; s <= q; s++)
+                    for (int c = strips[s][1]; c <= strips[s][2]; c++)
+                    {
+                        object payload = plan[list[strips[s][3] + (c - strips[s][1])].Index][4];
+                        block[s - p, c - col1] = isFormula ? payload : WriteValue(payload);
+                    }
+                string addr = ColLetter(col1) + row1.ToString(CultureInfo.InvariantCulture) + ":" + ColLetter(col2) + row2.ToString(CultureInfo.InvariantCulture);
+                // A single cell keeps the scalar write it always had; only real blocks get an array.
+                if (nr * nc == 1)
+                    runs.Add(new object[] { first[0], ColLetter(col1) + row1.ToString(CultureInfo.InvariantCulture), isFormula, null, 1, first[4] });
+                else
+                    runs.Add(new object[] { first[0], addr, isFormula, block, nr * nc });
+                p = q + 1;
+            }
+        }
+        foreach (object[] one in raw)
+            runs.Add(new object[] { one[0], (string)one[2], one[3], null, 1, one[4] });
+        return runs;
     }
 
     // ------------------------------------------------------------ misc

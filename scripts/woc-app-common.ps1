@@ -167,6 +167,34 @@ function New-DaemonTimeoutEnvelope([int]$TimeoutMs) {
     return ($payload | ConvertTo-Json -Depth 6 -Compress)
 }
 
+function Test-WocHelperAlive([string]$ExePath) {
+    if (-not $ExePath) { return $false }
+    # Match the EXECUTABLE PATH, like serve -Action reset does: the image name (EtHelper.exe) is
+    # shared by every cached build and by other sessions, so a name match would report someone
+    # else's helper as ours.
+    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $procPath = $null
+        try { $procPath = $proc.Path } catch { }
+        if ($procPath -and $procPath -eq $ExePath) { return $true }
+    }
+    return $false
+}
+
+# The ok:false envelope for "a helper of this build is running but did not answer": the call ends
+# here (exit 2) instead of falling through to a one-shot helper that would repeat the same work.
+# The code is DAEMON_BUSY, not BUSY: the helper's own BUSY means "WPS refused the call for 6 s",
+# this one means "the resident helper never got to the request" - same advice (wait), other cause.
+function New-DaemonBusyEnvelope {
+    $payload = @{
+        ok = $false
+        error = @{
+            code = 'DAEMON_BUSY'
+            message = 'a helper of this build is running but did not answer this request: it is still inside an earlier request, or blocked in a COM call (a WPS dialog). The one-shot fallback was NOT used, because a fresh process would repeat the same work against the same WPS instance. Wait for the earlier command to finish, close the dialog, or run serve -Action reset.'
+        }
+    }
+    return ($payload | ConvertTo-Json -Depth 6 -Compress)
+}
+
 # Start the resident helper if it is not already answering, then poll for it. 50 iterations (5 s)
 # is the single number all three apps use now: word/excel used to stop at 40.
 function Start-Daemon([string]$exePath2) {
@@ -279,11 +307,24 @@ function Invoke-WocBatchCli {
 # Returns the response text on ok:true and $null when the daemon did not answer at all, so the
 # wrapper can run its own exit-code rules on it (ppt -ExitCode -> 3) and print each response once.
 # ok:false still exits 2 here - that rule is the same for every app.
+#
+# -ExePath (v1.45): when the pipe does not answer, "nobody is home" and "the helper of this build
+# is alive but busy" must not be treated the same. A busy helper is still inside an earlier request,
+# or blocked in a COM call behind a WPS dialog; a one-shot helper would repeat the same work in a
+# second process against the same WPS instance. Measured 2026-12-14 on a 120k-cell sheet: the
+# snapshot timed out, and the next command quietly started a second helper that redid the whole
+# snapshot and timed out as well. A live helper therefore ends the call with DAEMON_BUSY instead.
 function Invoke-WocDaemonFirst {
-    param([string]$Command, [string]$Json, [int]$TimeoutSec = 180)
+    param([string]$Command, [string]$Json, [int]$TimeoutSec = 180, [string]$ExePath = '')
     if ($Command -eq 'serve' -or $env:WOC_NO_DAEMON -eq '1') { return $null }
     $daemonText = Invoke-Daemon $Json 900 ($TimeoutSec * 1000)
-    if ($null -eq $daemonText) { return $null }
+    if ($null -eq $daemonText) {
+        if (Test-WocHelperAlive $ExePath) {
+            [Console]::Out.Write((New-DaemonBusyEnvelope))
+            exit 2
+        }
+        return $null
+    }
     [Console]::Out.Write($daemonText)
     if (Test-JsonOkFalse $daemonText) { exit 2 }
     return $daemonText
