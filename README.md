@@ -6,14 +6,14 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D4)
-![CAD](https://img.shields.io/badge/CAD-ZWCAD%20%7C%20AutoCAD-2E8B57)
+![CAD](https://img.shields.io/badge/CAD-ZWCAD%20%7C%20AutoCAD%20%7C%20GstarCAD-2E8B57)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20(optional)-3776AB)
 
 > **关于截图**：本仓库不随附 CAD 界面截图——早期验收截图包含内部图纸名与本机路径，已按脱敏要求移除；验收结论与实测数字保留在正文与 `docs/` 的文字记录中。
 
 > **只想先学会怎么用？** 直接打开 **[guide.html](guide.html)**——单文件用户使用说明（中文、图文、可离线打开、可打印成 PDF），按"装它 → 五分钟上手 → 照抄任务示例 → 按错误码排障"组织；本 README 偏项目介绍与安装，`SKILL.md` 是给 agent 看的权威技术说明。
 
-> **In short (English).** A Windows CLI + agent-skill that reads and writes the *live* drawing you have open in ZWCAD (中望CAD) or AutoCAD through COM late binding. Writes are anchor-checked and read back, every batch is one undo step, nothing is saved unless you say so, and a resident daemon keeps each command at ~0.1–0.4 s. It is a **platform of primitives**, not a fixed feature set: an agent composes the 15 orthogonal commands into whatever task the user asked for.
+> **In short (English).** A Windows CLI + agent-skill that reads and writes the *live* drawing you have open in ZWCAD (中望CAD), AutoCAD, or GstarCAD (浩辰CAD) through COM late binding. Writes are anchor-checked and read back, every batch is one undo step, nothing is saved unless you say so, and a resident daemon keeps each command at ~0.1–0.4 s. It is a **platform of primitives**, not a fixed feature set: an agent composes the 15 orthogonal commands into whatever task the user asked for.
 
 ---
 
@@ -94,7 +94,7 @@ CAD 里的 AI 助手通常只有两条路：**离线改文件**（ezdxf/ODA：�
         CadHelper.exe（按 helper 源码哈希编译缓存，命中只花几次 stat）
                         │  COM 晚绑定 CreateObject / GetActiveObject
                         ▼
-         ZWCAD Classic 16 · ZWCAD 2025 · AutoCAD 2021 · AutoCAD 2007（注册表自动发现其它版本）
+         ZWCAD Classic 16 · ZWCAD 2025 · AutoCAD 2021 · AutoCAD 2007 · GstarCAD 2025（注册表自动发现其它版本）
                         │
                         └─ 大图读侧快路径：LISP 写 %TEMP% 文本 + __DONE__ 哨兵 + GBK 读回
                          （目标产品没有 LISP 变量桥时自动启用，失败回退 COM）
@@ -110,7 +110,7 @@ CAD 里的 AI 助手通常只有两条路：**离线改文件**（ezdxf/ODA：�
 
 - Windows 10/11（本机实测）
 - .NET Framework 4.x（首次运行用系统 `csc.exe` 编译 client 与 helper，约 1–2 s，之后走哈希缓存）
-- 中望CAD 2016 Classic / 中望CAD 2025 专业版 / **AutoCAD 2021（实测）· AutoCAD 2007（实测）**；其它 AutoCAD 版本由注册表 `AutoCAD.Application.NN[.M]` 动态发现（未逐个复验）
+- 中望CAD 2016 Classic / 中望CAD 2025 专业版 / **AutoCAD 2021（实测）· AutoCAD 2007（实测）** / **浩辰CAD 2025（GstarCAD，实测）**；其它 AutoCAD 版本由注册表 `AutoCAD.Application.NN[.M]` 动态发现（未逐个复验）
 - Python 3.9+（**可选**，只有数据侧 `prepare.py` 与体检 `audit.py` 需要；依赖见 [`requirements.txt`](requirements.txt)：`xlrd>=2.0` / `openpyxl` / `ezdxf`）
 
 ### 拉下来跑第一条命令
@@ -141,7 +141,7 @@ cd cad-cooperate
 
 ### 选择产品（重要）
 
-**默认 `-App any`：你不需要告诉它用中望还是 AutoCAD。** 只开着一个产品时自动用它（AutoCAD 靠运行进程区分 2007/2021…）；两个产品都在跑时，`-Doc` 指向的**那份图在谁那里开着就用谁**（不会在另一个 CAD 里再开一份）；只有当两族都在跑、目标图又不在其中一边时，才报 `AMBIGUOUS_PRODUCT` 让你选。
+**默认 `-App any`：你不需要告诉它用中望、AutoCAD 还是浩辰。** 只开着一个产品族时自动用它（AutoCAD、浩辰靠运行进程区分版本：`acad.exe` / `gcad.exe`）；多个产品族都在跑时，`-Doc` 指向的**那份图在谁那里开着就用谁**（不会在另一个 CAD 里再开一份）；只有当多个族都在跑、目标图又不在其中一边时，才报 `AMBIGUOUS_PRODUCT` 让你选。
 
 ```powershell
 .\scripts\cad.cmd status                                     # 自动：单族在跑就用它
@@ -151,9 +151,11 @@ cd cad-cooperate
 .\scripts\cad.cmd status -ProgId ZWCAD.Application.2025      # 中望 2025
 .\scripts\cad.cmd status -ProgId AutoCAD.Application.24      # AutoCAD 2021
 .\scripts\cad.cmd status -ProgId AutoCAD.Application.17      # AutoCAD 2007
+.\scripts\cad.cmd status -App gstarcad                       # 强制浩辰产品族
+.\scripts\cad.cmd status -ProgId GStarCAD.Application.25     # 浩辰CAD 2025（进程名是 gcad.exe）
 ```
 
-同一台机器装多个产品时，**无版本 ProgID `ZWCAD.Application` 会被"最后启动的产品"改写**，所以同族多版本时建议显式给 `-ProgId`。默认的 `-App any` 会按"谁在跑 / 谁开着这份图"自动判定；只有当**两个产品族都在跑、目标图又不在其中一边**时才返回 `AMBIGUOUS_PRODUCT`——**不猜**。详见 [docs/progid-selection.md](docs/progid-selection.md) 与 [docs/autocad-2021-acceptance.md](docs/autocad-2021-acceptance.md)。
+同一台机器装多个产品时，**无版本 ProgID `ZWCAD.Application` 会被"最后启动的产品"改写**，所以同族多版本时建议显式给 `-ProgId`。默认的 `-App any` 会按"谁在跑 / 谁开着这份图"自动判定；只有当**多个产品族都在跑、目标图又不在其中一边**时才返回 `AMBIGUOUS_PRODUCT`——**不猜**。详见 [docs/progid-selection.md](docs/progid-selection.md) 与 [docs/autocad-2021-acceptance.md](docs/autocad-2021-acceptance.md)。浩辰CAD 的验收范围与未覆盖项见 [docs/gstarcad-acceptance.md](docs/gstarcad-acceptance.md)（其中多族同开时的文档归属目前由离线 `KindsTests` 覆盖，未做真机双开）。
 
 ## 五个真实任务示例
 
@@ -257,7 +259,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\audit\run.ps1 -ProgI
 
 ## 已验证环境与实测数据
 
-三套真实产品、同一套命令、同一份数据，**出图几何逐字段一致**（`tests/cross_app_diff.py` 三对全 MATCH）：
+下表三套已测产品环境、同一套命令、同一份数据，**出图几何逐字段一致**（`tests/cross_app_diff.py` 三对全 MATCH）：
 
 | 产品 | 版本 | 84 实体套绘（`section`） | `read` 84 实体 | 一步撤销 |
 |---|---|---|---|---|
@@ -266,6 +268,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\audit\run.ps1 -ProgI
 | AutoCAD | 2007（17.0s） | 631 ms | 303 ms | 84→0（194 ms） |
 
 <sub>注：中望 2025 没有 LISP 变量桥 ⇒ 小图读侧纯 COM，比 Classic 慢 3–5 倍；大图会自动切 LISP 写文件快路径。</sub>
+
+浩辰CAD 2025 已于 2026-12-16 完成真机验收：产品识别、COM 读写/回读/撤销、DXF 读入、LISP 快路径与 `finish -Quit` 均通过；未纳入上表的三套性能对比。验收细节、未覆盖项与复跑注意事项见 [docs/gstarcad-acceptance.md](docs/gstarcad-acceptance.md)。
 
 性能基线（本机实测，非承诺；环境为 WPS 在线、空闲内存仅 2.4–3.3 GB，抖动 ±100–200 ms）：
 
@@ -283,6 +287,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\audit\run.ps1 -ProgI
 
 | 限制 | 说明 |
 |---|---|
+| **浩辰CAD 2025** | 已真机验收：产品识别、COM 读写/回读/撤销、DXF 读入、LISP 快路径、`finish -Quit`。多族同开时 `-App any` 的文档归属仅由离线 `KindsTests` 覆盖，未做真机双开；验收范围见 [docs/gstarcad-acceptance.md](docs/gstarcad-acceptance.md)。 |
 | **XData 读侧** | 中望的 `GetXData` 是 by-ref VARIANT，.NET 晚绑定取不回 ⇒ 写入真实，但**读侧依赖同机 `%TEMP%` 镜像**；跨机器/跨会话读不到，需重新打标。 |
 | **中望 2025** | 无 LISP 变量桥（`Get/SetLispVariable`、`EvaluateLispExpression` 全 `DISP_E_UNKNOWNNAME`）⇒ 小图读侧只能 COM。 |
 | **中望 Classic 16** | 所有实体都不实现 `GetBoundingBox` ⇒ `read -Mode summary` 的包围盒覆盖约 97%，其余标 `BBOX_UNAVAILABLE_FOR_TYPE`。 |
@@ -358,6 +363,7 @@ python tests\cross_app_diff.py --read a=tmp\compare\zwcad16\read.json --read b=t
 | [docs/M3-E3-stability.md](docs/M3-E3-stability.md) | 文档锁 / 忙态自愈 / 写前重锚定 / 挂死恢复的语义与实测 |
 | [docs/progid-selection.md](docs/progid-selection.md) | 多产品并存时如何选 ProgID（无版本 ProgID 会被改写） |
 | [docs/autocad-2021-acceptance.md](docs/autocad-2021-acceptance.md) | **AutoCAD 2021 实机验收**：版本动态发现 / SECURELOAD 弹窗与 `trust` / 老式多段线顶点 / 块属性 / 性能 |
+| [docs/gstarcad-acceptance.md](docs/gstarcad-acceptance.md) | **浩辰CAD 2025 实机验收**：`gcad.exe` 进程识别 / COM 读写、回读与撤销 / LISP 快路径 / `finish -Quit`；含未覆盖项与复跑注意事项 |
 | [docs/audit-rules.md](docs/audit-rules.md) | 图纸体检 17 条规则的判据、阈值与误报边界 |
 | [docs/M3-E1-perf.md](docs/M3-E1-perf.md) | 性能底座：daemon / client / read 分级的改造与实测 |
 | [docs/M3-E5-lisp-file-canvas.md](docs/M3-E5-lisp-file-canvas.md) | LISP 写文件大图读侧、接管可见性与 UX 修复 |
@@ -383,6 +389,6 @@ python tests\cross_app_diff.py --read a=tmp\compare\zwcad16\read.json --read b=t
 
 MIT License，见 [LICENSE](LICENSE)。
 
-- 本项目是**第三方非官方工具**，与中望软件（ZWSOFT）、Autodesk 无任何隶属或背书关系；ZWCAD、AutoCAD 为其各自商标。
+- 本项目是**第三方非官方工具**，与中望软件（ZWSOFT）、Autodesk、浩辰软件（Gstarsoft）无任何隶属或背书关系；ZWCAD、AutoCAD、GstarCAD 为其各自商标。
 - 通过 CAD 公开的 COM 自动化接口操作**用户自己打开的文档**，不修改、不绕过任何许可与加密机制。
 - 你的图纸是你的资产：默认不保存、写前锚点 + 回读、一步撤销，但**首次在生产图纸上使用前请先在有备份的副本上试**。

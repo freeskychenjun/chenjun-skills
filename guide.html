@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="cad-cooperate 用户使用说明：在你已打开的中望CAD / AutoCAD 图纸里与 AI 实时协作——读图、改图、画断面、图纸体检、导出统计，默认不保存、一步撤销。">
+<meta name="description" content="cad-cooperate 用户使用说明：在你已打开的中望CAD / AutoCAD / 浩辰CAD 图纸里与 AI 实时协作——读图、改图、画断面、图纸体检、导出统计，默认不保存、一步撤销。">
 <title>cad-cooperate · 用户使用说明</title>
 <style>
 :root{
@@ -173,7 +173,7 @@ footer p{margin:6px 0}
 <header class="hero">
   <div class="badges">
     <span class="badge">16 条命令 + 一套写原语</span>
-    <span class="badge">中望CAD · AutoCAD</span>
+    <span class="badge">中望CAD · AutoCAD · 浩辰CAD</span>
     <span class="badge">Windows</span>
     <span class="badge">v0.10.0</span>
   </div>
@@ -233,10 +233,10 @@ footer p{margin:6px 0}
   </div>
 </div>
 
-<p><strong>适用</strong>：在你已经打开的中望CAD / AutoCAD 图纸里实时改图、画图、查图、做图纸体检、导出统计，把 Excel 或水文数据库数据画进现有图纸。<strong>不适用</strong>：不打开 CAD 的纯离线批量改 DWG（那种场景用 ezdxf / ODA 更合适），以及 Word / Excel / PPT 文档处理。</p>
+<p><strong>适用</strong>：在你已经打开的中望CAD / AutoCAD / 浩辰CAD 图纸里实时改图、画图、查图、做图纸体检、导出统计，把 Excel 或水文数据库数据画进现有图纸。<strong>不适用</strong>：不打开 CAD 的纯离线批量改 DWG（那种场景用 ezdxf / ODA 更合适），以及 Word / Excel / PPT 文档处理。</p>
 
 <div class="warn">
-  <p>它是<strong>第三方非官方工具</strong>，与中望软件、Autodesk 无隶属或背书关系；通过 CAD 公开的 COM 接口操作<strong>你自己打开的</strong>文档，不改不绕过任何许可与加密机制。<strong>首次在生产图纸上使用前，请先在有备份的副本上试。</strong></p>
+  <p>它是<strong>第三方非官方工具</strong>，与中望软件、Autodesk、浩辰软件（Gstarsoft）无隶属或背书关系；通过 CAD 公开的 COM 接口操作<strong>你自己打开的</strong>文档，不改不绕过任何许可与加密机制。<strong>首次在生产图纸上使用前，请先在有备份的副本上试。</strong></p>
 </div>
 
 <h2 id="install">装它</h2>
@@ -254,6 +254,7 @@ footer p{margin:6px 0}
     <tr><td>.NET Framework</td><td>4.x（Windows 自带）</td><td>首次运行用系统 <span class="mono">csc.exe</span> 编译 client 与 helper，约 <strong>1–2 s</strong>；之后走哈希缓存不再编译</td></tr>
     <tr><td>中望CAD</td><td>Classic 16 / 2025 专业版</td><td>两者都在真机验收通过（2025 的 API 面更窄，读侧只能 COM，比 Classic 慢 3–5 倍）</td></tr>
     <tr><td>AutoCAD</td><td>2007 / 2021（实机验收通过）</td><td>其它版本靠注册表 <span class="mono">AutoCAD.Application.NN[.M]</span> 动态发现，<strong>未逐个复验</strong>；2007 冷启动约 135 s，实战靠"附着用户已开实例"规避</td></tr>
+    <tr><td>浩辰CAD（GstarCAD）</td><td>2025（真机验收通过）</td><td>产品识别、COM 读写/回读/撤销、DXF 读入、LISP 快路径、<span class="mono">finish -Quit</span> 均通过；多族同开时的文档归属未做真机验收，覆盖范围与未覆盖项见 <span class="mono">docs\gstarcad-acceptance.md</span></td></tr>
     <tr><td>Python</td><td>3.9+（<strong>可选</strong>）</td><td>只有数据侧 <span class="mono">section\prepare.py</span> 与体检 <span class="mono">audit.py</span> 需要（依赖见 <span class="mono">requirements.txt</span>）</td></tr>
   </tbody>
 </table>
@@ -295,28 +296,32 @@ cd cad-cooperate
 
 <h3>产品选择：默认不用你指定</h3>
 
-<p><strong>默认 <span class="mono">-App any</span>，你不必告诉它用中望还是 AutoCAD。</strong>只有真歧义时才需要你出手：</p>
+<p><strong>默认 <span class="mono">-App any</span>，你不必告诉它用中望、AutoCAD 还是浩辰。</strong>只有真歧义时才需要你出手：</p>
 
 <table>
   <thead>
     <tr><th>场景</th><th>工具行为</th></tr>
   </thead>
   <tbody>
-    <tr><td>只开着中望，或只开着 AutoCAD（任一版本）</td><td><strong>自动</strong>用它（AutoCAD 靠运行进程区分 2007 / 2021…）</td></tr>
-    <tr><td>两族都在跑，但目标文件（<span class="mono">-Doc</span>）只在其中一个里开着</td><td><strong>自动</strong>附着"已经开着这份图"的那个实例，不会在另一个 CAD 里再开第二份</td></tr>
-    <tr><td>两族都在跑、目标文件两边都没开（或命令没给 <span class="mono">-Doc</span>）</td><td><span class="mono">AMBIGUOUS_PRODUCT</span>：列出 <span class="mono">{zwcad,autocad}</span> 候选，要求给 <span class="mono">-App</span>（同族多版本再给 <span class="mono">-ProgId</span>）</td></tr>
+    <tr><td>只开着中望、AutoCAD 或浩辰中的一族</td><td><strong>自动</strong>用它（AutoCAD、浩辰靠运行进程区分版本：<span class="mono">acad.exe</span> / <span class="mono">gcad.exe</span>；浩辰本次只实测 2025）</td></tr>
+    <tr><td>多族都在跑，但目标文件（<span class="mono">-Doc</span>）只在其中一个里开着</td><td><strong>自动</strong>附着"已经开着这份图"的那个实例，不会在另一个 CAD 里再开第二份</td></tr>
+    <tr><td>多族都在跑、目标文件两边都没开（或命令没给 <span class="mono">-Doc</span>）</td><td><span class="mono">AMBIGUOUS_PRODUCT</span>：列出 <span class="mono">{zwcad,autocad,gstarcad}</span> 候选，要求给 <span class="mono">-App</span>（同族多版本再给 <span class="mono">-ProgId</span>）</td></tr>
     <tr><td>一个都没开</td><td><span class="mono">NO_INSTANCE</span>；带 <span class="mono">-Launch</span> 时<strong>也必须显式给 <span class="mono">-App</span></strong>（工具不猜该启动谁）</td></tr>
   </tbody>
 </table>
 
-<p><span class="mono">-ProgId</span> 永远最高优先；<span class="mono">-App</span> 用来强制产品族。注意<strong>无版本 ProgID</strong> <span class="mono">ZWCAD.Application</span> 会被"最后启动的产品"改写，同族多版本时别依赖它。</p>
+<p><span class="mono">-ProgId</span> 永远最高优先；<span class="mono">-App</span> 用来强制产品族（<span class="mono">zwcad|autocad|gstarcad</span>）。注意<strong>无版本 ProgID</strong> <span class="mono">ZWCAD.Application</span> 会被"最后启动的产品"改写，同族多版本时别依赖它。</p>
 
 <pre><code>.\scripts\cad.cmd status                                  # 自动：单族在跑就用它
 .\scripts\cad.cmd status -App zwcad                      # 强制产品族
 .\scripts\cad.cmd status -ProgId ZWCAD.Application.16    # 中望 Classic 16
 .\scripts\cad.cmd status -ProgId ZWCAD.Application.2025  # 中望 2025
 .\scripts\cad.cmd status -ProgId AutoCAD.Application.24  # AutoCAD 2021
-.\scripts\cad.cmd status -ProgId AutoCAD.Application.17  # AutoCAD 2007</code></pre>
+.\scripts\cad.cmd status -ProgId AutoCAD.Application.17  # AutoCAD 2007
+.\scripts\cad.cmd status -App gstarcad                    # 强制浩辰产品族
+.\scripts\cad.cmd status -ProgId GStarCAD.Application.25 # 浩辰CAD 2025（进程 gcad.exe）</code></pre>
+
+<p><span class="muted">浩辰CAD 2025 的验收范围与未覆盖项见 <span class="mono">docs\gstarcad-acceptance.md</span>：多族同开时 <span class="mono">-App any</span> 的文档归属目前只有离线 <span class="mono">KindsTests</span> 覆盖，未做真机双开验收。</span></p>
 
 <h2 id="start">五分钟上手</h2>
 
@@ -449,9 +454,9 @@ cd cad-cooperate
 <p><span class="mono">doctor / status / open / hint / show / finish / serve / trust</span> 这 8 条负责"把会话开起来、看清楚、收回去"。正常干活只需要其中 4 条：<span class="mono">doctor</span>、<span class="mono">status</span>、<span class="mono">open</span>、<span class="mono">finish</span>。</p>
 
 <ul>
-  <li><strong><span class="mono">doctor</span></strong>：产品、进程、能力探测、<span class="mono">E_NOTIMPL</span> 清单；<span class="mono">-Deep</span> 会另做管道 / COM / 窗口 ping。本机两个产品都在跑时，它把 <span class="mono">mappedBy</span>、<span class="mono">runningProducts</span>、<span class="mono">progIds[].runningInstance</span> 全部摊开，一眼看出"这次到底会驱动谁"。</li>
+  <li><strong><span class="mono">doctor</span></strong>：产品、进程、能力探测、<span class="mono">E_NOTIMPL</span> 清单；<span class="mono">-Deep</span> 会另做管道 / COM / 窗口 ping。本机多个产品族都在跑时，它把 <span class="mono">mappedBy</span>、<span class="mono">runningProducts</span>、<span class="mono">progIds[].runningInstance</span> 全部摊开，一眼看出"这次到底会驱动谁"。</li>
   <li><strong><span class="mono">status</span></strong>：当前实例与文档列表、是否忙、产品、<span class="mono">mappedBy</span>；<span class="mono">docs[]</span> 每项带 <span class="mono">name / fullName / saved / readOnly / count</span>。</li>
-  <li><strong><span class="mono">open</span></strong>：<span class="mono">-Doc</span> 优先附着"已经开着这份图"的实例（两族同开时也不会开第二份）；<span class="mono">-Launch</span> 默认把窗口显示到前台；<span class="mono">-New</span> 新建空图；<span class="mono">-ReadOnly</span> 以只读打开。</li>
+  <li><strong><span class="mono">open</span></strong>：<span class="mono">-Doc</span> 优先附着"已经开着这份图"的实例（多族同开时也不会开第二份）；<span class="mono">-Launch</span> 默认把窗口显示到前台；<span class="mono">-New</span> 新建空图；<span class="mono">-ReadOnly</span> 以只读打开。</li>
   <li><strong><span class="mono">show</span></strong>：把当前附着的 CAD 窗口显示 / 置前，返回 <span class="mono">hwnd / visible / foreground</span>。用户说"看不到窗口"时先跑它。</li>
   <li><strong><span class="mono">finish</span></strong>：关本次开的文档、只退<strong>自己起的</strong>实例、移除托盘图标、还原标题。<span class="mono">-Quit</span> <strong>必须显式给</strong>才会退出实例；<span class="mono">-SweepHidden</span> 清隐藏的自动化实例；<span class="mono">-TimeoutSec</span> 给收尾留时间。</li>
   <li><strong><span class="mono">serve</span></strong>：<span class="mono">-Action start|status|stop|reset|recover|prune</span>。<span class="mono">status</span> 另回 <span class="mono">helperSha / clientSha / recipeMatch</span>（哈希配方双侧自检，不一致报 <span class="mono">HASH_RECIPE_MISMATCH</span>）；<span class="mono">prune</span> 是<strong>纯本地</strong>清理 <span class="mono">bin\cache</span>（保最近 10 个非空 + 当前 sha + 运行中目录，空目录必清，被占目录只报不删，幂等）。</li>
@@ -1189,7 +1194,7 @@ bin\CadClient.exe finish</code></pre>
   <tbody>
     <tr><td><code>NO_INSTANCE</code></td><td>没有对应产品的 CAD 实例</td><td>先让用户打开图纸；或 <code>open -Launch</code>（AutoCAD 冷启动很慢，2007 约 135 s，见能力边界）</td></tr>
     <tr><td><code>MULTI_PRODUCT</code></td><td>同一产品族里两个不同版本同时开着</td><td>显式 <code>-ProgId</code> 指定版本</td></tr>
-    <tr><td><code>AMBIGUOUS_PRODUCT</code></td><td>默认 <code>-App any</code> 时中望与 AutoCAD 都在跑，且目标文件不属于任何一方（或命令没给 <code>-Doc</code>）</td><td>显式 <code>-App zwcad|autocad</code>；同族多版本再给 <code>-ProgId</code>；或让用户在那个程序里打开目标图</td></tr>
+    <tr><td><code>AMBIGUOUS_PRODUCT</code></td><td>默认 <code>-App any</code> 时多个产品族（中望、AutoCAD、浩辰）都在跑，且目标文件不属于任何一方（或命令没给 <code>-Doc</code>）</td><td>显式 <code>-App zwcad|autocad|gstarcad</code>；同族多版本再给 <code>-ProgId</code>；或让用户在那个程序里打开目标图</td></tr>
     <tr><td><code>PRODUCT_MISMATCH</code></td><td>显式 ProgId 与运行产品不一致（仅告警）</td><td>核对 <code>-ProgId</code></td></tr>
   </tbody>
 </table>
@@ -1329,7 +1334,7 @@ bin\CadClient.exe finish</code></pre>
     </tr>
     <tr>
       <td><strong>版本覆盖</strong></td>
-      <td>实机验收过的只有：中望 Classic 16、中望 2025、AutoCAD 2007、AutoCAD 2021。其它版本靠注册表 <code>AutoCAD.Application.NN[.M]</code> 动态发现，<strong>未逐个复验</strong>。</td>
+      <td>实机验收过的只有：中望 Classic 16、中望 2025、AutoCAD 2007、AutoCAD 2021、浩辰CAD 2025。其它 AutoCAD 版本靠注册表 <code>AutoCAD.Application.NN[.M]</code> 动态发现，<strong>未逐个复验</strong>；浩辰本次只验了 2025。</td>
     </tr>
   </tbody>
 </table>
@@ -1341,7 +1346,7 @@ bin\CadClient.exe finish</code></pre>
 <h2 id="faq">常见问题</h2>
 
 <h3>支持哪些 CAD 版本？</h3>
-<p>实机验收过四种：<strong>中望CAD Classic 16、中望CAD 2025 专业版、AutoCAD 2021、AutoCAD 2007</strong>。其它 AutoCAD 版本靠注册表动态发现（可列出、可尝试），但没逐个复验。默认 <code>-App any</code> 自动判断用哪个产品，你不用指定。</p>
+<p>实机验收过五种：<strong>中望CAD Classic 16、中望CAD 2025 专业版、AutoCAD 2021、AutoCAD 2007、浩辰CAD 2025</strong>。其它 AutoCAD 版本靠注册表动态发现（可列出、可尝试），但没逐个复验；浩辰本次只验了 2025（<code>GStarCAD.Application.25</code>）。默认 <code>-App any</code> 自动判断用哪个产品，你不用指定。</p>
 
 <h3>要装 Python 吗？</h3>
 <p><strong>可选</strong>。只有数据侧（<code>scripts\section\prepare.py</code> 造模型 JSON）和图纸体检（<code>scripts\audit\</code>）需要 Python 3.9+；纯读图/改图/画断面图的 CAD 侧不需要。CAD 侧只要求 Windows + .NET Framework 4.x（首次运行用系统 <code>csc.exe</code> 编译，约 1–2 s，之后走哈希缓存）。</p>
@@ -1355,8 +1360,8 @@ bin\CadClient.exe finish</code></pre>
 <h3>为什么看不到 CAD 窗口？</h3>
 <p>先让用户执行 <code>show</code>（把当前附着的 CAD 窗口显示并置前，返回 <code>hwnd/visible/foreground</code>）。若走的是 <code>open -Launch</code>，它默认会把窗口显示到前台（<code>app.Visible=true</code> + 置前，带 HWND 重试）。另外留意：托盘 AI 图标可能被 Windows 塞进任务栏的「^」溢出区，拖出来一次就常显。</p>
 
-<h3>我同时开着中望和 AutoCAD 怎么办？</h3>
-<p>默认不用管：<code>-App any</code> 会按运行实例判断。<strong>如果目标图只在其中一个里开着，它会自动附着那一个</strong>（不会在另一个里再开第二份）。只有<strong>两族都在跑、目标图又不在其中一边</strong>时才报 <code>AMBIGUOUS_PRODUCT</code>，那时才需要显式 <code>-App zwcad|autocad</code>；同族多版本再给 <code>-ProgId</code>。它<strong>不猜</strong>。</p>
+<h3>我同时开着中望、AutoCAD 和浩辰怎么办？</h3>
+<p>默认不用管：<code>-App any</code> 会按运行实例判断。<strong>如果目标图只在其中一个里开着，它会自动附着那一个</strong>（不会在另一个里再开第二份）。只有<strong>多族都在跑、目标图又不在其中一边</strong>时才报 <code>AMBIGUOUS_PRODUCT</code>，那时才需要显式 <code>-App zwcad|autocad|gstarcad</code>；同族多版本再给 <code>-ProgId</code>。它<strong>不猜</strong>。浩辰CAD 2025 的多族同开归属目前由离线 <code>KindsTests</code> 覆盖，未做真机双开验收。</p>
 
 <h3>它改图的时候我还能自己动图吗？</h3>
 <p>能，但会留下痕迹。两条命令之间你改了图，下一次写会先按全路径重解析并比指纹，发现变了就返回 <code>DOC_CHANGED_OUTSIDE</code> + <code>diffSummary</code>，然后重新取句柄再写——<strong>不会照着旧句柄乱写</strong>。不过更稳的做法是：你动图的时候让它只做只读命令，等你说"好了"再写。</p>
@@ -1440,7 +1445,7 @@ scripts\cad.ps1 serve -Action prune</code></pre>
 
 <footer>
   <p><b>cad-cooperate</b> v0.10.0 · 单文件用户使用说明。权威技术说明见仓库 <span class="mono">SKILL.md</span>，简介与安装见 <span class="mono">README.md</span>，深入文档见 <span class="mono">docs\</span>。</p>
-  <p>本文档为第三方非官方工具的用户说明，与中望软件（ZWSOFT）、Autodesk 无隶属或背书关系；ZWCAD、AutoCAD 为其各自商标。你的图纸是你的资产：首次在生产图纸上使用前，请先在有备份的副本上试。</p>
+  <p>本文档为第三方非官方工具的用户说明，与中望软件（ZWSOFT）、Autodesk、浩辰软件（Gstarsoft）无隶属或背书关系；ZWCAD、AutoCAD、GstarCAD 为其各自商标。你的图纸是你的资产：首次在生产图纸上使用前，请先在有备份的副本上试。</p>
   <p>命令与数值均取自仓库内文档与实测记录（本机实测，非承诺）；文中不含真实站名、站码、内网地址与本机绝对路径。</p>
 </footer>
 
