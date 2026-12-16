@@ -2,8 +2,8 @@
 //
 // Moved verbatim out of CadHelper.cs (plan 5.1 batch 2, 2026-11-05; pure move). Contains
 // Cad plus its nested product helpers ProdInfo and ProgChoice. Cad attaches to the running
-// ZWCAD/AutoCAD through late binding, resolves which drawing a request targets and never
-// saves anything. No logic, visibility, field order or comment text was changed.
+// ZWCAD/AutoCAD/GstarCAD through late binding, resolves which drawing a request targets and
+// never saves anything. The CAD-free family rules it delegates to live in Kinds.cs.
 
 using System;
 using System.Collections.Generic;
@@ -94,6 +94,20 @@ namespace CadHelper
                 if (l.Count == 0)
                     l.Add(new ProdInfo { Label = "AutoCAD 2007", ProgId = "AutoCAD.Application.17", Clsid = "28b7aa99-c0f9-4c47-995e-8a8d729603a1" });
             }
+            else if (k == "gstarcad" || k == "gcad")
+            {
+                // 浩辰CAD. Same registry-driven discovery as AutoCAD above: a versioned ProgID per
+                // installed build, labelled from the gcad.exe folder ("F:\浩辰CAD 2025\gcad.exe").
+                List<RegProduct> installed = ProductRegistry.GstarCadProducts();
+                for (int i = 0; i < installed.Count; i++)
+                {
+                    RegProduct p = installed[i];
+                    l.Add(new ProdInfo { Label = p.Label, ProgId = p.ProgId, Clsid = p.Clsid });
+                }
+                // documented fallback: 浩辰CAD 2025, measured 2026-12-16 on this machine
+                if (l.Count == 0)
+                    l.Add(new ProdInfo { Label = "浩辰CAD 2025", ProgId = "GStarCAD.Application.25", Clsid = "69bce549-66ef-41c9-ac0a-968dad7cdf18" });
+            }
             return l;
         }
 
@@ -101,6 +115,7 @@ namespace CadHelper
         {
             string k = (kind == null ? "" : kind.Trim().ToLowerInvariant());
             if (k.IndexOf("autocad", StringComparison.Ordinal) >= 0) return "AutoCAD.Application";
+            if (k.IndexOf("gstarcad", StringComparison.Ordinal) >= 0 || k.IndexOf("gcad", StringComparison.Ordinal) >= 0) return "GStarCAD.Application";
             if (k.IndexOf('.') >= 0) return kind;
             return "ZWCAD.Application";
         }
@@ -113,7 +128,10 @@ namespace CadHelper
             if (c == "2f671ea1-669f-11e7-91b7-bc5ff42ac839") return "ZWCAD 2025";
             if (c == "2f671eb4-669f-11e7-91b7-bc5ff42ac839") return "ZWCAD 2025";
             if (c == "28b7aa99-c0f9-4c47-995e-8a8d729603a1") return "AutoCAD 2007";
+            // 浩辰CAD (measured 2026-12-16: 浩辰CAD 2025, GStarCAD.Application[.25])
+            if (c == "69bce549-66ef-41c9-ac0a-968dad7cdf18") return "浩辰CAD 2025";
             // any other AutoCAD build: ask the registry (CLSID -> LocalServer32 -> folder name)
+            // (the registry fallback now also covers GstarCAD builds other than 2025)
             string dynamicLabel = ProductRegistry.LabelFromClsid(c);
             if (!string.IsNullOrEmpty(dynamicLabel)) return dynamicLabel;
             return null;
@@ -158,6 +176,16 @@ namespace CadHelper
         {
             string b = ((exePath == null ? "" : exePath) + "|" + (title == null ? "" : title)).ToLowerInvariant();
             string k = (kind == null ? "" : kind.Trim().ToLowerInvariant());
+            if (k.IndexOf("gstarcad", StringComparison.Ordinal) >= 0 || k.IndexOf("gcad", StringComparison.Ordinal) >= 0)
+            {
+                // 浩辰CAD's executable is gcad.exe (F:\浩辰CAD 2025\gcad.exe), NOT gstarcad.exe.
+                if (b.IndexOf("gcad.exe", StringComparison.Ordinal) < 0
+                    && b.IndexOf("gstarcad", StringComparison.Ordinal) < 0
+                    && b.IndexOf("浩辰", StringComparison.Ordinal) < 0) return null;
+                string label = ProductRegistry.LabelFromExe(exePath);
+                if (string.IsNullOrEmpty(label)) label = ProductRegistry.LabelFromExe(title);
+                return string.IsNullOrEmpty(label) ? "浩辰CAD" : label;
+            }
             if (k.IndexOf("autocad", StringComparison.Ordinal) >= 0)
             {
                 if (b.IndexOf("acad.exe", StringComparison.Ordinal) < 0 && b.IndexOf("autocad", StringComparison.Ordinal) < 0) return null;
@@ -181,7 +209,10 @@ namespace CadHelper
             List<JMap> found = new List<JMap>();
             string k = (kind == null ? "" : kind.Trim().ToLowerInvariant());
             string[] names = k.IndexOf("autocad", StringComparison.Ordinal) >= 0
-                ? new string[] { "acad" } : new string[] { "ZWCAD" };
+                ? new string[] { "acad" }
+                : (k.IndexOf("gstarcad", StringComparison.Ordinal) >= 0 || k.IndexOf("gcad", StringComparison.Ordinal) >= 0
+                    ? new string[] { "gcad" }
+                    : new string[] { "ZWCAD" });
             foreach (string nm in names)
             {
                 Process[] ps = null;
@@ -351,6 +382,14 @@ namespace CadHelper
             string blob = (full == null ? "" : full).ToLowerInvariant();
             if (blob.IndexOf("zwcad 2025", StringComparison.Ordinal) >= 0) return "ZWCAD 2025";
             if (blob.IndexOf("classic", StringComparison.Ordinal) >= 0) return "ZWCAD Classic 16";
+            if (blob.IndexOf("gcad.exe", StringComparison.Ordinal) >= 0 || blob.IndexOf("gstarcad", StringComparison.Ordinal) >= 0)
+            {
+                // "F:\浩辰CAD 2025\gcad.exe" -> "浩辰CAD 2025"
+                string gsLabel = ProductRegistry.LabelFromExe(full);
+                if (!string.IsNullOrEmpty(gsLabel)) return gsLabel;
+                string gsVer = Com.Str(Com.TryGet(app, "Version"));
+                return string.IsNullOrEmpty(gsVer) ? "浩辰CAD" : "浩辰CAD " + gsVer;
+            }
             if (blob.IndexOf("acad.exe", StringComparison.Ordinal) >= 0)
             {
                 // "...\AutoCAD 2021\acad.exe" -> "AutoCAD 2021"; never a hardcoded release name
@@ -371,6 +410,8 @@ namespace CadHelper
             if (x.IndexOf("2025", StringComparison.Ordinal) >= 0 && y.IndexOf("2025", StringComparison.Ordinal) >= 0) return true;
             if (x.IndexOf("classic", StringComparison.Ordinal) >= 0 && y.IndexOf("classic", StringComparison.Ordinal) >= 0) return true;
             if (x.IndexOf("autocad", StringComparison.Ordinal) >= 0 && y.IndexOf("autocad", StringComparison.Ordinal) >= 0) return true;
+            if ((x.IndexOf("浩辰", StringComparison.Ordinal) >= 0 || x.IndexOf("gstarcad", StringComparison.Ordinal) >= 0)
+                && (y.IndexOf("浩辰", StringComparison.Ordinal) >= 0 || y.IndexOf("gstarcad", StringComparison.Ordinal) >= 0)) return true;
             return false;
         }
 
@@ -440,23 +481,33 @@ namespace CadHelper
         // Product families are separate COM identities, so "which CAD is this request about" is a
         // real question. `-App any` (now the default) resolves it without asking the user:
         //   * exactly one family is running -> that one (AutoCAD versions are told apart by process);
-        //   * both families are running    -> only the TARGET DOCUMENT can decide: the family that
-        //                                     already has that file open wins, otherwise we refuse
-        //                                     to guess (AMBIGUOUS_PRODUCT with the candidate list);
+        //   * two or more families are running -> only the TARGET DOCUMENT can decide: the family
+        //                                     that already has that file open wins, otherwise we
+        //                                     refuse to guess (AMBIGUOUS_PRODUCT + candidate list);
         //   * nothing is running           -> NO_INSTANCE (and -Launch alone cannot pick a family).
+        // The pure half of this lives in Kinds.cs; these wrappers keep the call sites unchanged.
 
         internal static bool IsAnyKind(string kind)
         {
-            if (string.IsNullOrEmpty(kind)) return true;
-            string k = kind.Trim().ToLowerInvariant();
-            return k == "any" || k == "auto" || k == "*";
+            return Kinds.IsAny(kind);
         }
 
-        /// <summary>Running instances of BOTH families, each entry tagged with its kind.</summary>
+        /// <summary>Canonical family name for a user-typed -App value: "gcad", "浩辰", "GStarCAD"
+        /// all mean gstarcad; "acad" means autocad. Everything else is returned lowercased.</summary>
+        internal static string NormalizeKind(string kind)
+        {
+            return Kinds.Normalize(kind);
+        }
+
+        /// <summary>Every product family this tool can drive. Adding a family here (plus its
+        /// KnownProducts/UnversionedProgId/ClassifyProcess branches) is all `-App any` needs.</summary>
+        internal static readonly string[] Families = Kinds.Families;
+
+        /// <summary>Running instances of ALL families, each entry tagged with its kind.</summary>
         internal static List<JMap> DetectRunningBoth()
         {
             List<JMap> all = new List<JMap>();
-            string[] kinds = new string[] { "zwcad", "autocad" };
+            string[] kinds = Families;
             for (int i = 0; i < kinds.Length; i++)
             {
                 List<JMap> one = DetectRunning(kinds[i]);
@@ -476,17 +527,6 @@ namespace CadHelper
         internal static JMap FindRunningDocOwner(string wantedDoc, Ctx ctx)
         {
             if (string.IsNullOrEmpty(wantedDoc)) return null;
-            string wantFull = null;
-            string wantName = null;
-            try
-            {
-                if (System.IO.Path.IsPathRooted(wantedDoc)) wantFull = NormalizeDocPath(wantedDoc);
-                wantName = System.IO.Path.GetFileName(wantedDoc);
-            }
-            catch (Exception) { }
-            if (wantName == null) wantName = wantedDoc;
-            if (wantFull != null) wantName = null;   // an absolute path is matched strictly
-
             List<JMap> running = DetectRunningBoth();
             for (int i = 0; i < running.Count; i++)
             {
@@ -516,11 +556,7 @@ namespace CadHelper
                         if (doc == null) continue;
                         string full = Com.Str(Com.TryGet(doc, "FullName"));
                         string name = Com.Str(Com.TryGet(doc, "Name"));
-                        bool hit = wantFull != null
-                            ? (full != null && string.Equals(NormalizeDocPath(full), wantFull, StringComparison.OrdinalIgnoreCase))
-                            : (string.Equals(name, wantName, StringComparison.OrdinalIgnoreCase)
-                               || (full != null && string.Equals(System.IO.Path.GetFileName(full), wantName, StringComparison.OrdinalIgnoreCase)));
-                        if (!hit) continue;
+                        if (!Kinds.DocMatches(wantedDoc, full, name)) continue;
                         JMap found = new JMap();
                         found.Add("found", true);
                         found.Add("kind", kind);
@@ -537,45 +573,16 @@ namespace CadHelper
             return null;
         }
 
-        private static string NormalizeDocPath(string p)
-        {
-            if (string.IsNullOrEmpty(p)) return "";
-            string s = p.Trim();
-            try { s = System.IO.Path.GetFullPath(s); } catch (Exception) { }
-            return s.Replace('/', '\\').TrimEnd('\\');
-        }
-
         /// <summary>Resolve `-App any` when no target document can decide: exactly one family running
-        /// wins, two families are an error, none is NO_INSTANCE. Never launches anything.</summary>
+        /// wins, two or more families are an error, none is NO_INSTANCE. Never launches anything.</summary>
         internal static string ResolveAnyKind(Ctx ctx, out JMap detail, out string errorCode)
         {
-            detail = new JMap();
-            errorCode = null;
-            List<JMap> running = DetectRunningBoth();
-            List<object> zw = new List<object>();
-            List<object> ac = new List<object>();
-            for (int i = 0; i < running.Count; i++)
-            {
-                JMap r = running[i];
-                JMap m = new JMap();
-                m.Add("product", r.Str("product", null));
-                m.Add("pid", r.Int("pid", 0));
-                m.Add("title", r.Str("title", null));
-                if (r.Str("kind", "") == "autocad") ac.Add(m); else zw.Add(m);
-            }
-            detail.Add("zwcad", zw);
-            detail.Add("autocad", ac);
-            bool hasZw = zw.Count > 0;
-            bool hasAc = ac.Count > 0;
-            if (hasZw && !hasAc) return "zwcad";
-            if (hasAc && !hasZw) return "autocad";
-            if (!hasZw && !hasAc) { errorCode = "NO_INSTANCE"; return null; }
-            errorCode = "AMBIGUOUS_PRODUCT";
-            return null;
+            return Kinds.ResolveAnyKindFrom(DetectRunningBoth(), out detail, out errorCode);
         }
 
-        /// <summary>Attach for one request: honours -App zwcad|autocad (explicit), otherwise resolves
-        /// `any` (single running family, or the family that already has the target document open).</summary>
+        /// <summary>Attach for one request: honours -App zwcad|autocad|gstarcad (explicit),
+        /// otherwise resolves `any` (single running family, or the family that already has the target
+        /// document open).</summary>
         internal static Cad AttachFor(JMap req, JMap args, Ctx ctx, string wantedDoc)
         {
             string appArg = args.Str("app", null);
@@ -585,18 +592,19 @@ namespace CadHelper
 
             if (!IsAnyKind(appArg))
             {
-                ctx.Kind = appArg.Trim().ToLowerInvariant();
+                ctx.Kind = NormalizeKind(appArg);
                 return Attach(ctx.Kind, launch, ctx, explicitProgId);
             }
 
-            // -App any: the target document decides first (only when both families are running)
+            // -App any: the target document decides first (only when several families are running)
             List<JMap> running = DetectRunningBoth();
-            bool hasZw = false, hasAc = false;
+            List<string> live = new List<string>();
             for (int i = 0; i < running.Count; i++)
             {
-                if (running[i].Str("kind", "") == "autocad") hasAc = true; else hasZw = true;
+                string fk = running[i].Str("kind", "zwcad");
+                if (!live.Contains(fk)) live.Add(fk);
             }
-            if (hasZw && hasAc && !string.IsNullOrEmpty(wantedDoc))
+            if (live.Count > 1 && !string.IsNullOrEmpty(wantedDoc))
             {
                 JMap owner = FindRunningDocOwner(wantedDoc, ctx);
                 if (owner != null)
@@ -615,14 +623,14 @@ namespace CadHelper
                     throw new CadError("NO_INSTANCE",
                         launch
                             ? "no CAD instance is running and -App was not given, so the product to start is unknown"
-                            : "no ZWCAD and no AutoCAD instance is running",
+                            : "no ZWCAD, AutoCAD or GstarCAD instance is running",
                         launch
-                            ? "pass -App zwcad|autocad (plus -ProgId when several versions of that product are installed) so the tool knows which CAD to start"
-                            : "open the drawing in ZWCAD or AutoCAD first; the tool never starts a CAD on its own",
+                            ? "pass -App zwcad|autocad|gstarcad (plus -ProgId when several versions of that product are installed) so the tool knows which CAD to start"
+                            : "open the drawing in ZWCAD, AutoCAD or 浩辰CAD first; the tool never starts a CAD on its own",
                         Json.Write(detail));
                 throw new CadError("AMBIGUOUS_PRODUCT",
-                    "both a ZWCAD and an AutoCAD instance are running and the target drawing is open in neither; refusing to guess which one to drive",
-                    "pass -App zwcad|autocad (and -ProgId when several versions of that product run), or open the drawing in the one you want",
+                    "several CAD families are running (" + string.Join(", ", live.ToArray()) + ") and the target drawing is open in none of them; refusing to guess which one to drive",
+                    "pass -App zwcad|autocad|gstarcad (and -ProgId when several versions of that product run), or open the drawing in the one you want",
                     Json.Write(detail));
             }
             ctx.Kind = kind;
@@ -654,10 +662,22 @@ namespace CadHelper
                     m.Add("suggestedProgId", SuggestProgId(kind, lab));
                     prods.Add(m);
                 }
+                // the hint lists the ProgIDs the caller can actually pass for THIS family, so it
+                // stays right for ZWCAD (2 builds), AutoCAD (any version) and GstarCAD alike
+                List<string> hints = new List<string>();
+                for (int i = 0; i < prods.Count; i++)
+                {
+                    JMap pm = prods[i] as JMap;
+                    string sug = pm == null ? null : pm.Str("suggestedProgId", null);
+                    if (!string.IsNullOrEmpty(sug) && !hints.Contains(sug)) hints.Add(sug);
+                }
+                string choices = hints.Count == 0
+                    ? "<versioned ProgID>"
+                    : "<" + string.Join("|", hints.ToArray()) + ">";
                 throw new CadError("MULTI_PRODUCT",
                     "two different CAD products are running (" + string.Join("; ", names.ToArray())
                     + "); refusing to guess which one to drive",
-                    "pass -ProgId <ZWCAD.Application.16|ZWCAD.Application.2025> to choose, or close one of them",
+                    "pass -ProgId " + choices + " to choose, or close one of them",
                     Json.Write(prods));
             }
 
