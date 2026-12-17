@@ -1,19 +1,19 @@
 ---
 name: wps-office-cooperate
 description: 在 WPS 里实时改 Office 文档——Word（.docx，修订模式改写+批注+LaTeX 原生公式+脚注+版式核对+总览图）、Excel（.xlsx/.xls/.csv，批量写值公式+锚点校验+快照回滚+批注+数据清洗/透视表/条件格式/图表次轴）、PowerPoint（.pptx，预设版式建页+形状级改文字+表格图片+套版裁切+框图连线+SmartArt+逐页渲染核对），改动当场出现在用户正开着的 WPS 窗口里。当用户要求：在 WPS 里改这个文档/表格/演示文稿/PPT、在 WPS 里做修订、实时改 Word/Excel/PPT、一边看着一边改、做汇报 PPT、加批注、写公式/脚注、清洗表格/做透视表、核对排版/版式/表格格式，或提到 wps word、wps excel、wps ppt、live edit word/excel/ppt 时使用。不适用：纯离线批量处理（改副本、不要求用户在场，Word 用 docx-paragraph-polish，Excel 用 openpyxl/minimax-xlsx，PPT 用 pptx-generator 等离线方案）、用户明确不要动原文件（只出旁挂报告）、微软 Office 窗口里的文档（本 skill 只走 WPS）。
-version: 1.46
+version: 1.47
 ---
 
 # wps-office-cooperate：在 WPS 里实时改 Word / Excel / PowerPoint
 
 ## 当前版本
 
-**版本 v1.46（2026-12-14）**：**批次快照改日志**——`write` / `fill` / `replace` 的自动回滚记录只存本批写入的区域，不再整表落盘；显式 `snapshot` 仍是整表快照，行为不变。
+**版本 v1.47（2026-12-14）**：**Excel `chart` 补齐 X 轴能力**——新增 `-XNumberFormat` / `-XAxisMin` / `-XAxisMax` / `-XMajorUnit`（Y 轴对称新增 `-YNumberFormat` / `-YAxisMin` / `-YAxisMax` / `-YMajorUnit`）与新动作 `-Action axis -Index n`，返回体回读 `xAxis` / `yAxis` 的生效值。旧的 `-NumberFormat` / `-AxisMin` / `-AxisMax` 行为不变（仍是 Y 轴别名）。
 
-- **体积与耗时**：真实 113 万格的表上，每条 `write` 的批次记录 **14.9 MB → 225 字节**；`write` 11.7 s → 10.1 s，`diff -Since <批次>` 8.0 s → 0.7 s，`restore -Since <批次>` 16.3 s → 9.3 s（剩下的是 WPS 自己的整簿重算）。
-- **回滚范围收窄（语义变化）**：`restore -Since <批次>` 只把本批写过的区域写回，**不再清空**批次之后别处新增的格（人改的也留着）；`diff -Since <批次>` 只比本批写过的区域，公式联动导致别处变化不在其中——要看联动就用整表 `snapshot`。
-- **选择性回滚**：`-Cells` 点名的格若不在批次记录里，不动它并在 `notInJournal` 里点名；`restored` 只数真正不同的格；批次运行时没读下旧内容的区域报在 `notCaptured`（既不比对也不写回）。
-- **兼容**：v1.45 及以前落盘的整表批次文件仍可 `diff` / `restore`（按 `entries` 字段识别格式）。细节 → [reference/excel-quirks.md](reference/excel-quirks.md)「v1.46 补充」。
+- **WPS 的坑**：`Axes(1).TickLabels.NumberFormat` 设了不认、读回恒为 `General`，**必须写 `NumberFormatLocal`**（本版 X/Y 新参数一律走它）；`-NumberFormat` 一直只打数值(Y)轴，对 X 无效。
+- **改已存在的图**：`chart -Action axis -Index n [-XNumberFormat … -XMajorUnit … -YNumberFormat … -XTitle …]`，`-Index` 语义同 `delete/move`；一个轴参数都不传报 `BAD_ARGS`。
+- **回读与容错**：返回 `xAxis`/`yAxis` 的 `numberFormatLocal`/`min`/`max`/`majorUnit`/`hasTitle`/`title`；WPS 拒绝某项（类别轴没有刻度、饼图没有轴）时记 `notes` 并继续，不抛断整条命令。
+- **实测**（WPS 12.1.0.29690）：散点图 `-XNumberFormat 'm"月"' -XAxisMin 37681 -XAxisMax 38046 -XMajorUnit 31` → 回读 `m"月"` / 37681 / 38046 / 31，渲染出 3月…2月 共 12 个刻度；`axis -XMajorUnit 61` → 回读 61、刻度减到 6 个。细节 → [reference/excel-quirks.md](reference/excel-quirks.md)「v1.47 补充」。
 
 > **v1.38 及以前 → [reference/changelog.md](reference/changelog.md)**（唯一版本历史；2026-11-02 起从主文档拆出，本节只留当前版本要点——**发布旧版内容不要再回到主文档**）。
 
@@ -327,7 +327,7 @@ version: 1.46
 | `selection` | `-Doc` | **读用户当前选中的区域**：sheet/range/行列数/值（≤400 格直接带值）——用户说"就改我选的这块"时用；选在别的窗口报 NOT_OPEN |
 | `rows` / `cols` | `-Doc [-Sheet] -Action insert\|delete -Index N [-Count M]` | 插入/删除 N 起的 M 行（列）——结构编辑；**先 snapshot**（可回滚），公式由表格自动调整 |
 | `render` | `-Doc [-Sheet] [-Range] -Out <目录> [-Width 1100]` **`[-IncludeCharts]`** | 区域 `CopyPicture(xlScreen)` → PNG。**语义（v1.17 实测修正）**：图里**会**包含与该区域相交的浮动图表（A1:H52 有两张图 → 都拍到；A1:H10 无重叠 → 一张也没有），但**不含区域之外的**图表。`-IncludeCharts` 把视图自动扩到覆盖该表**全部**图表再出图（返回 `chartsIncluded` 与每张图 `left/top`）——有图表的表用它，**一次成图，不要再截桌面**。**v1.32：render 前后会保存/恢复你的剪贴板**（`CopyPicture` 用完不吞你复制的内容，且恢复的内容不进 Win+V 历史） |
-| `chart` | 加：`-Range 数据区 [-Type column\|bar\|line\|pie\|scatter\|scatterline\|area\|combo]（完整枚举见下「画散点 / 关系曲线」） [-Title] [-XTitle] [-YTitle] [-Y2Title] [-Secondary "系列名/序号"] [-Labels value\|percent] [-Legend bottom\|top\|left\|right] [-AxisMin/-AxisMax] [-NumberFormat] [-Anchor E2] [-Width 480] [-Height 300]`；`-Action list [-All]`；`-Action delete\|move -Index n [-Anchor X] [-Width] [-Height]` | 建原生图表。**v1.17**：① 第 1 列=x，**第 2..N 列各一条系列**（表头作系列名，多系列自动出图例）——「Q–H 族曲线」一张图即可；② 尺寸可调（默认 480×300 pt）；③ 建完可 `move` 挪位/缩放；④ `list -All` 跨表列出全部图表与几何信息；⑤ `-Sheet` 已正确转发。**v1.29**：⑥ `-Type combo` + `-Secondary` = **组合图/次坐标轴**（过程线+雨量柱，水文刚需）；⑦ `-Labels/-Legend/-AxisMin/-AxisMax/-NumberFormat`；⑧ 返回 **`occupancy:"G22:N41"`（占地区域）与 `overlaps:[…]`（与已有图重叠硬提示）**——放下张图前先看它；⑨ WPS 组合图刚改完系列类型时设标题会被拒，helper 已按 dsh-office 口径**重试 3 次再退 `SetElement`**；⑩ **所有系列共用第 1 列 X（不支持每系列独立 X）**——两条曲线 X 量级不同请分两张图，见下「画散点 / 关系曲线」 |
+| `chart` | 加：`-Range 数据区 [-Type column\|bar\|line\|pie\|scatter\|scatterline\|area\|combo]（完整枚举见下「画散点 / 关系曲线」） [-Title] [-XTitle] [-YTitle] [-Y2Title] [-Secondary "系列名/序号"] [-Labels value\|percent] [-Legend bottom\|top\|left\|right] [-AxisMin/-AxisMax] [-NumberFormat] [-Anchor E2] [-Width 480] [-Height 300] **[-XNumberFormat] [-XAxisMin/-XAxisMax/-XMajorUnit] [-YNumberFormat] [-YAxisMin/-YAxisMax/-YMajorUnit]**；`-Action list [-All]`；`-Action delete\|move -Index n [-Anchor X] [-Width] [-Height]`；**`-Action axis -Index n [轴参数]`** | 建原生图表。**v1.17**：① 第 1 列=x，**第 2..N 列各一条系列**（表头作系列名，多系列自动出图例）——「Q–H 族曲线」一张图即可；② 尺寸可调（默认 480×300 pt）；③ 建完可 `move` 挪位/缩放；④ `list -All` 跨表列出全部图表与几何信息；⑤ `-Sheet` 已正确转发。**v1.29**：⑥ `-Type combo` + `-Secondary` = **组合图/次坐标轴**（过程线+雨量柱，水文刚需）；⑦ `-Labels/-Legend/-AxisMin/-AxisMax/-NumberFormat`；⑧ 返回 **`occupancy:"G22:N41"`（占地区域）与 `overlaps:[…]`（与已有图重叠硬提示）**——放下张图前先看它；⑨ WPS 组合图刚改完系列类型时设标题会被拒，helper 已按 dsh-office 口径**重试 3 次再退 `SetElement`**；⑩ **所有系列共用第 1 列 X（不支持每系列独立 X）**——两条曲线 X 量级不同请分两张图，见下「画散点 / 关系曲线」。**v1.47**：⑪ X 轴刻度用 `-XNumberFormat`（写 `Axes(1).TickLabels.NumberFormatLocal`——WPS 的 `NumberFormat` 设了不认、读回恒 `General`）、`-XAxisMin/-XAxisMax/-XMajorUnit`；Y 轴对称加 `-YNumberFormat/-YAxisMin/-YAxisMax/-YMajorUnit`，旧 `-NumberFormat/-AxisMin/-AxisMax` 仍是 Y 轴别名、行为不变；⑫ `-Action axis -Index n` 改**已存在**的图（不用删了重建），返回回读 `xAxis`/`yAxis`（`numberFormatLocal/min/max/majorUnit/hasTitle/title`），WPS 拒绝的项记 `notes` 不中断 |
 | `autofit` | `-Doc [-Sheet] [-Range]` | 列宽行高自适应 |
 | `freeze` | `-Cell A2`（冻结其上方与左侧）；`-Action remove` 取消 | **冻结窗格**：长表滚动看表头用 |
 | `cformat` | `-Range D2:D500 -Rule ">" -Value 1000 [-FillColor "#FFC7CE"]`；`-Rule colorscale\|databar\|top\|bottom\|duplicate\|unique\|blank\|formula\|between\|clear` | **条件格式**：阈值着色/色阶/数据条/前 N/重复值/空值/公式；`-Rule clear` 清空该区域规则 |

@@ -4,6 +4,15 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.47（2026-12-14）**：**Excel `chart` 补齐 X 轴能力**——新增 X 轴刻度格式 / 刻度范围 / 主刻度单位与新动作 `-Action axis`，改已存在的图不用删了重建。
+
+- **新参数**（`-Action add` 生效）：`-XNumberFormat` → `Axes(1).TickLabels.NumberFormatLocal`；`-XAxisMin` / `-XAxisMax` / `-XMajorUnit` → `Axes(1).MinimumScale / MaximumScale / MajorUnit`；Y 轴对称新增 `-YNumberFormat` / `-YAxisMin` / `-YAxisMax` / `-YMajorUnit`。旧的 `-NumberFormat` / `-AxisMin` / `-AxisMax` **保留为 Y 轴别名、行为不变**（`add` 仍写 `TickLabels.NumberFormat`）。
+- **新动作**：`chart -Action axis -Index n [-XNumberFormat … -XMajorUnit … -YNumberFormat … -XTitle/-YTitle]`，`-Index` 语义同 `delete/move`；一个轴参数都不传报 `BAD_ARGS`。
+- **回读**：`add` 与 `axis` 的返回体都带 `xAxis` / `yAxis`（`available` / `numberFormatLocal` / `min` / `max` / `majorUnit` / `hasTitle` / `title`）——回读一律用 `NumberFormatLocal`，因为 WPS 的 `NumberFormat` 读回恒为 `General`。
+- **容错**：WPS 拒绝某项（类别轴没有刻度、饼图没有轴、值不是数字）时记进 `notes`（并给一句 `note`）后继续，不抛断整条命令。
+- **包装层**：`excel.ps1` 新增 8 个参数并转发为 `xNumberFormat` / `yNumberFormat` / `xMin` / `xMax` / `xMajorUnit` / `yMin` / `yMax` / `yMajorUnit`，`$paramAliases` 补 `XAxisMin/XAxisMax/YAxisMin/YAxisMax`（参数消费校验不报 WARN）。
+- **实测**（WPS 12.1.0.29690，夹具 367 行 × 3 列：表头 + X=37681…38046）：`chart add -Type scatter -XNumberFormat 'm"月"' -XAxisMin 37681 -XAxisMax 38046 -XMajorUnit 31` 回读 `m"月"` / 37681 / 38046 / 31，渲染出 3月…2月 共 12 个刻度；`chart axis -Index 1 -XMajorUnit 61` 回读 61、刻度减到 6 个。回归：不传新参数时 `-NumberFormat "m月d日"` 仍只作用 Y 轴（Y 回读 `m"月"d"日"`、X 仍是 `G/通用格式`），`-Type combo -Secondary`、`-AxisMin/-AxisMax` 行为不变。
+- **文档**：`SKILL.md` 版本号改 1.47、「当前版本」与 chart 行补参数清单和说明；`reference/excel-quirks.md` 补「v1.47 补充」实测坑（`NumberFormat` 恒 `General`、`ChartObjects(1)` 写法、`line` 吞第 1 列、自动刻度回读不可信）。
 **版本 v1.46（2026-12-14）**：**批次快照改日志**——`write` / `fill` / `replace` 的自动回滚记录只存本批写入的区域，不再整表落盘。起因：v1.45 在真实 113 万格的表上实测时发现，每条 `write` 都要落一份 14.9 MB 的整表批次快照（20 条 write 就是 300 MB），`diff` / `restore` 对着它每次还要整表读一遍。显式 `snapshot` 仍是整表快照，行为不变。
 
 - **体积与耗时**：真实文件上每条 `write` 的批次记录 14.9 MB → **225 字节**；`write` 11.7 s → 10.1 s，`diff -Since <批次>` 8.0 s → 0.7 s，`restore -Since <批次>` 16.3 s → 9.3 s（剩下的是 WPS 自己的整簿重算）。

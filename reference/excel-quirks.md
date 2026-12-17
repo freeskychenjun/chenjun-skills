@@ -125,3 +125,13 @@
 
 **边界已 A/B 对照**（同一夹具分别跑 v1.44 与 v1.45，逐条命令的 JSON 与每张快照逐格比对）：合并单元格、单格 used range、稀疏块、错误值、布尔值、文本以 `=` 开头、返回空串的公式——全部一致，restore 后逐格回到快照。**真实文件**（副本，113 万格 / 676,349 非空格 / 40 万公式 / 584 处合并单元格 / 缓存结果陈旧）已实测核心命令：v1.44 `snapshot` 181.2 s 超时，v1.45 全流程 0.8–16.3 s。**没有验证的**：用户昨天那条完整工作流；`docs/perf/` 里的研究报告列了完整清单。
 
+## v1.47 补充（2026-12-14，chart 的 X 轴实测；WPS 12.1.0.29690）
+
+| 现象 | 实测表现 | 正确写法 |
+|---|---|---|
+| **`Axes(1).TickLabels.NumberFormat` 设了不认** | 写 `NumberFormat` 不报错，但读回恒为 `General`；同一属性走 `NumberFormatLocal` 才真生效且可回读（实测 `m"月"` → 刻度显示 3月/4月…，回读 `m"月"`） | X/Y 轴刻度格式一律写 **`NumberFormatLocal`**；v1.47 的 `-XNumberFormat` / `-YNumberFormat` 已固定走它，回读也只报 `numberFormatLocal` |
+| **`-NumberFormat` 只打数值(Y)轴** | 建散点图时传 `-NumberFormat "m月d日"`：Y 轴刻度变成日期格式（回读 `m"月"d"日"`），X 轴仍是 `G/通用格式` | 要管 X 轴用 `-XNumberFormat`（配 `-XAxisMin/-XAxisMax/-XMajorUnit`）；旧的 `-NumberFormat/-AxisMin/-AxisMax` 保留为 Y 轴别名、行为不变 |
+| **`-Type line` 会把第 1 列当数据系列** | 折线图把数据区第 1 列也当成系列（Y 轴被撑到 0–18000），所以「折线图 + 类别轴」替代不了散点的 X 轴刻度 | 要按日期序列号刻度出月标签，用 `-Type scatter` / `scatterline`（数值 X 轴）+ `-XNumberFormat` |
+| **`ChartObjects.Item(1)` 在 PowerShell 里报错** | `$ws.ChartObjects.Item(1)` 报「PSMethod 不包含名为 Item 的方法」 | 写 `$ws.ChartObjects(1)`（helper 内部用 `ws.ChartObjects().Item(n)`） |
+| 未显式设刻度时回读的 min/max 不可信 | 自动刻度的轴上 `MinimumScale` / `MaximumScale` 读回 `0` / `2.5` 这类占位值，显式设过才回读真值 | 只在显式传了 `-XAxisMin/-XAxisMax/-YAxisMin/-YAxisMax` 时才信回读值；类别轴（折线/柱形）没有刻度，WPS 拒绝时记 `notes` 不中断 |
+

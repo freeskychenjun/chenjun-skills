@@ -114,6 +114,15 @@ param(
     [string]$Legend,
     [string]$AxisMin,
     [string]$AxisMax,
+    # ---- chart axes (v1.47): explicit X / Y scale, major unit and tick-label number format
+    [string]$XNumberFormat,
+    [string]$YNumberFormat,
+    [string]$XAxisMin,
+    [string]$XAxisMax,
+    [string]$XMajorUnit,
+    [string]$YAxisMin,
+    [string]$YAxisMax,
+    [string]$YMajorUnit,
     # ---- render -Overview
     [switch]$Overview,
     # render options
@@ -172,6 +181,20 @@ $formatFields = @{
 }
 function Add-Format-Fields($bound) { Add-WocMappedFields -Bound $bound -Request $request -Map $formatFields }
 
+# v1.47: axis settings that "chart add" and "chart axis" both take. Request keys: xNumberFormat /
+# yNumberFormat / xMin / xMax / xMajorUnit / yMin / yMax / yMajorUnit (the four that do not follow
+# the "lower-case the first letter" rule are mapped in $paramAliases below).
+function Add-ChartAxisFields {
+    if ($XNumberFormat) { $request['xNumberFormat'] = $XNumberFormat }
+    if ($YNumberFormat) { $request['yNumberFormat'] = $YNumberFormat }
+    if ($XAxisMin) { $request['xMin'] = $XAxisMin }
+    if ($XAxisMax) { $request['xMax'] = $XAxisMax }
+    if ($XMajorUnit) { $request['xMajorUnit'] = $XMajorUnit }
+    if ($YAxisMin) { $request['yMin'] = $YAxisMin }
+    if ($YAxisMax) { $request['yMax'] = $YAxisMax }
+    if ($YMajorUnit) { $request['yMajorUnit'] = $YMajorUnit }
+}
+
 switch ($Command) {
     'search' {
         if (-not $Doc) { Write-Error-Json 'BAD_ARGS' 'search needs -Doc' }
@@ -224,7 +247,20 @@ switch ($Command) {
             if ($NumberFormat) { $request['numberFormat'] = $NumberFormat }
             if ($AxisMin) { $request['min'] = $AxisMin }
             if ($AxisMax) { $request['max'] = $AxisMax }
+            # v1.47: explicit X / Y axis settings (scale, major unit, tick-label number format).
+            Add-ChartAxisFields
             if ($Name) { $request['name'] = $Name }
+        }
+        elseif ($request['action'] -eq 'axis') {
+            if ($Index -lt 1) { Write-Error-Json 'BAD_ARGS' 'chart axis needs -Index <n> (see chart -Action list)' }
+            $request['index'] = $Index
+            Add-ChartAxisFields
+            if ($XTitle) { $request['xtitle'] = $XTitle }
+            if ($YTitle) { $request['ytitle'] = $YTitle }
+            # the old Y aliases keep working on this action
+            if ($NumberFormat) { $request['numberFormat'] = $NumberFormat }
+            if ($AxisMin) { $request['min'] = $AxisMin }
+            if ($AxisMax) { $request['max'] = $AxisMax }
         }
         elseif ($request['action'] -eq 'list') {
             if ($All) { $request['all'] = $true }
@@ -568,6 +604,8 @@ $paramAliases = @{
     # data work / finished look (v1.20): names that do not follow the "lower-case the first letter" rule
     InValues = 'in'; Cond = 'is'; Casing = 'case'; NoHeader = 'header'; Agg = 'values'
     SortBy = 'sort'; AxisMin = 'min'; AxisMax = 'max'
+    # chart axes (v1.47): the request keys are xMin / xMax / yMin / yMax
+    XAxisMin = 'xMin'; XAxisMax = 'xMax'; YAxisMin = 'yMin'; YAxisMax = 'yMax'
     MatchCase = 'case'
 }
 $paramCommandSkips = @{

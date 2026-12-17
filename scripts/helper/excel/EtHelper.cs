@@ -1547,6 +1547,123 @@ internal static partial class Program
         co.Top = (double)anchor.Top;
     }
 
+    /// <summary>One line of why WPS refused a call (COM messages carry a trailing newline).</summary>
+    private static string AxisWhy(Exception ex)
+    {
+        string m = ex == null ? "" : Convert.ToString(ex.Message, CultureInfo.InvariantCulture);
+        m = m.Replace("\r", " ").Replace("\n", " ").Trim();
+        return m.Length > 160 ? m.Substring(0, 160) : m;
+    }
+
+    /// <summary>
+    /// v1.47: one scale setting (MinimumScale / MaximumScale / MajorUnit) of an axis. What WPS
+    /// refuses (a category axis has no scale) is recorded in notes and the command carries on.
+    /// </summary>
+    private static void AxisScale(dynamic axis, string label, string what, string raw, List<string> notes)
+    {
+        if (raw == null) return;
+        double v;
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+        {
+            notes.Add(label + " " + what + " NOT applied: \"" + raw + "\" is not a number");
+            return;
+        }
+        try
+        {
+            if (what == "min") axis.MinimumScale = v;
+            else if (what == "max") axis.MaximumScale = v;
+            else axis.MajorUnit = v;
+        }
+        catch (Exception ex) { notes.Add(label + " " + what + " NOT applied: " + AxisWhy(ex)); }
+    }
+
+    /// <summary>
+    /// v1.47: the explicit axis settings of `chart add` / `chart axis` for one axis. which = 1 is
+    /// the category / X axis (the value axis of an XY chart), 2 the value / Y axis; tag = "x" | "y"
+    /// and the request keys are <tag>NumberFormat, <tag>Min, <tag>Max, <tag>MajorUnit, <tag>title.
+    /// Returns true when at least one setting was asked for.
+    /// </summary>
+    private static bool AxisApply(dynamic chart, int which, string tag, Bag a, List<string> notes, bool withTitle)
+    {
+        string fmt = a.Str(tag + "NumberFormat", null);
+        string minS = a.Str(tag + "Min", null), maxS = a.Str(tag + "Max", null), unitS = a.Str(tag + "MajorUnit", null);
+        string title = withTitle ? a.Str(tag + "title", null) : null;
+        if (fmt == null && minS == null && maxS == null && unitS == null && title == null) return false;
+        string label = tag + "Axis";
+        dynamic axis = null;
+        try { axis = chart.Axes(which); }
+        catch (Exception ex) { notes.Add(label + ": this chart has no such axis, nothing applied (" + AxisWhy(ex) + ")"); return true; }
+        if (axis == null) { notes.Add(label + ": this chart has no such axis, nothing applied"); return true; }
+        if (title != null)
+        {
+            try { axis.HasTitle = true; axis.AxisTitle.Text = title; }
+            catch (Exception ex) { notes.Add(label + " title NOT applied: " + AxisWhy(ex)); }
+        }
+        if (fmt != null)
+        {
+            // WPS accepts TickLabels.NumberFormat and then ignores it (read-back stays "General");
+            // NumberFormatLocal is the one that shows on the axis and reads back.
+            try { axis.TickLabels.NumberFormatLocal = fmt; }
+            catch (Exception ex)
+            {
+                bool fell = false;
+                try { axis.TickLabels.NumberFormat = fmt; fell = true; } catch (Exception) { }
+                notes.Add(label + " number format " + (fell ? "fell back to NumberFormat" : "NOT applied") + ": " + AxisWhy(ex));
+            }
+        }
+        AxisScale(axis, label, "min", minS, notes);
+        AxisScale(axis, label, "max", maxS, notes);
+        AxisScale(axis, label, "majorUnit", unitS, notes);
+        return true;
+    }
+
+    /// <summary>
+    /// v1.47: the old Y aliases (-NumberFormat / -AxisMin / -AxisMax) on `chart -Action axis`.
+    /// `chart add` keeps writing them through TickLabels.NumberFormat exactly as before.
+    /// </summary>
+    private static bool AxisApplyLegacyY(dynamic chart, Bag a, List<string> notes)
+    {
+        string fmt = a.Str("numberFormat", a.Str("numformat", null));
+        string minS = a.Str("min", null), maxS = a.Str("max", null);
+        if (fmt == null && minS == null && maxS == null) return false;
+        dynamic axis = null;
+        try { axis = chart.Axes(2); }
+        catch (Exception ex) { notes.Add("yAxis: this chart has no value axis, nothing applied (" + AxisWhy(ex) + ")"); return true; }
+        if (axis == null) { notes.Add("yAxis: this chart has no value axis, nothing applied"); return true; }
+        if (fmt != null)
+        {
+            try { axis.TickLabels.NumberFormatLocal = fmt; }
+            catch (Exception ex) { notes.Add("yAxis number format NOT applied: " + AxisWhy(ex)); }
+        }
+        AxisScale(axis, "yAxis", "min", minS, notes);
+        AxisScale(axis, "yAxis", "max", maxS, notes);
+        return true;
+    }
+
+    /// <summary>
+    /// v1.47: what an axis really shows, read back from WPS. numberFormatLocal is the only number
+    /// format property that reads back truthfully (NumberFormat is always "General"); a scale WPS
+    /// does not expose comes back as null.
+    /// </summary>
+    private static Dictionary<string, object> AxisRead(dynamic chart, int which)
+    {
+        Dictionary<string, object> d = new Dictionary<string, object>();
+        dynamic axis = null;
+        try { axis = chart.Axes(which); } catch (Exception) { }
+        if (axis == null) { d["available"] = false; return d; }
+        d["available"] = true;
+        d["numberFormatLocal"] = Convert.ToString(TryGet(() => (object)axis.TickLabels.NumberFormatLocal, ""), CultureInfo.InvariantCulture);
+        object mn = TryGet(() => (object)axis.MinimumScale, null);
+        object mx = TryGet(() => (object)axis.MaximumScale, null);
+        object mu = TryGet(() => (object)axis.MajorUnit, null);
+        d["min"] = mn == null ? (object)null : (object)Math.Round(Convert.ToDouble(mn, CultureInfo.InvariantCulture), 4);
+        d["max"] = mx == null ? (object)null : (object)Math.Round(Convert.ToDouble(mx, CultureInfo.InvariantCulture), 4);
+        d["majorUnit"] = mu == null ? (object)null : (object)Math.Round(Convert.ToDouble(mu, CultureInfo.InvariantCulture), 4);
+        d["hasTitle"] = TryGet(() => (object)Convert.ToBoolean(axis.HasTitle), false);
+        d["title"] = Convert.ToString(TryGet(() => (object)axis.AxisTitle.Text, ""), CultureInfo.InvariantCulture);
+        return d;
+    }
+
     private static object ChartCmd(Bag a)
     {
         dynamic wb = RequireBook(a, true);
@@ -1611,6 +1728,29 @@ internal static partial class Program
             r["sheet"] = Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture);
             r["index"] = idx;
             r["moved"] = true;
+            foreach (KeyValuePair<string, object> kv in ChartGeometry(co)) r[kv.Key] = kv.Value;
+            return r;
+        }
+        if (action == "axis")
+        {
+            int idx = a.Int("index", 0);
+            if (idx < 1) throw new Fail("BAD_ARGS", "chart -Action axis needs -Index <n> (see chart -Action list)");
+            if (IsReadOnly(wb)) throw new Fail("READONLY", "The workbook is read-only; changing a chart axis is refused.");
+            dynamic co = ws.ChartObjects().Item(idx);
+            dynamic chart = co.Chart;
+            List<string> notes = new List<string>();
+            bool asked = AxisApply(chart, 1, "x", a, notes, true);
+            asked |= AxisApply(chart, 2, "y", a, notes, true);
+            asked |= AxisApplyLegacyY(chart, a, notes);
+            if (!asked) throw new Fail("BAD_ARGS", "chart -Action axis needs at least one of -XNumberFormat/-XAxisMin/-XAxisMax/-XMajorUnit/-YNumberFormat/-YAxisMin/-YAxisMax/-YMajorUnit/-XTitle/-YTitle (the old -NumberFormat/-AxisMin/-AxisMax are Y aliases)");
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["sheet"] = Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture);
+            r["index"] = idx;
+            r["name"] = Convert.ToString(TryGet(() => (object)co.Name, ""), CultureInfo.InvariantCulture);
+            r["type"] = ChartTypeName(TryGet(() => (object)chart.ChartType, null));
+            r["xAxis"] = AxisRead(chart, 1);
+            r["yAxis"] = AxisRead(chart, 2);
+            if (notes.Count > 0) { r["notes"] = notes; r["note"] = string.Join("; ", notes.ToArray()); }
             foreach (KeyValuePair<string, object> kv in ChartGeometry(co)) r[kv.Key] = kv.Value;
             return r;
         }
@@ -1732,6 +1872,11 @@ internal static partial class Program
             if (numberFormat != null) { try { chart.Axes(2).TickLabels.NumberFormat = numberFormat; } catch (Exception) { } }
             if (a.Has("min")) { double v; if (double.TryParse(a.Str("min", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { try { chart.Axes(2).MinimumScale = v; } catch (Exception) { } } }
             if (a.Has("max")) { double v; if (double.TryParse(a.Str("max", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { try { chart.Axes(2).MaximumScale = v; } catch (Exception) { } } }
+            // v1.47: the explicit axis settings (-XNumberFormat / -XAxisMin / -XAxisMax / -XMajorUnit
+            // and the Y twins). They are applied after the old aliases, so an explicit one wins.
+            List<string> axisNotes = new List<string>();
+            AxisApply(chart, 1, "x", a, axisNotes, false);
+            AxisApply(chart, 2, "y", a, axisNotes, false);
 
             string labels = a.Str("labels", null);
             bool wantLabels = labels != null && !labels.Equals("false", StringComparison.OrdinalIgnoreCase) && !labels.Equals("none", StringComparison.OrdinalIgnoreCase) && labels != "0";
@@ -1789,6 +1934,9 @@ internal static partial class Program
             r["secondary"] = secondaryApplied;
             if (secondaryUnknown.Count > 0) r["secondaryUnknown"] = secondaryUnknown;
             r["secondaryAxisTitle"] = y2;
+            r["xAxis"] = AxisRead(chart, 1);
+            r["yAxis"] = AxisRead(chart, 2);
+            if (axisNotes.Count > 0) r["notes"] = axisNotes;
             foreach (KeyValuePair<string, object> kv in ChartGeometry(co)) r[kv.Key] = kv.Value;
             // Where it sits on the sheet, so the next chart does not land on top of it.
             string occupancy = "";
@@ -1821,11 +1969,12 @@ internal static partial class Program
             catch (Exception) { }
             if (overlaps.Count > 0) r["overlaps"] = overlaps;
             if (nSeries == 0) r["note"] = "NOTHING is plotted: check the range";
+            if (axisNotes.Count > 0 && !r.ContainsKey("note")) r["note"] = string.Join("; ", axisNotes.ToArray());
             else if (overlaps.Count > 0) r["hint"] = "this chart OVERLAPS another one: move it with chart -Action move -Index n -Anchor <cell>";
             else r["hint"] = "render -IncludeCharts shows the cells plus every chart in one image; no desktop screenshot needed";
             return r;
         }
-        throw new Fail("BAD_ARGS", "chart -Action must be add|list|delete|move");
+        throw new Fail("BAD_ARGS", "chart -Action must be add|list|delete|move|axis");
     }
 
     // ------------------------------------------------------------ write
