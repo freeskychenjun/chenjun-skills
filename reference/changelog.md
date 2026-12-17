@@ -4,6 +4,13 @@
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 
+**版本 v1.46（2026-12-14）**：**批次快照改日志**——`write` / `fill` / `replace` 的自动回滚记录只存本批写入的区域，不再整表落盘。起因：v1.45 在真实 113 万格的表上实测时发现，每条 `write` 都要落一份 14.9 MB 的整表批次快照（20 条 write 就是 300 MB），`diff` / `restore` 对着它每次还要整表读一遍。显式 `snapshot` 仍是整表快照，行为不变。
+
+- **体积与耗时**：真实文件上每条 `write` 的批次记录 14.9 MB → **225 字节**；`write` 11.7 s → 10.1 s，`diff -Since <批次>` 8.0 s → 0.7 s，`restore -Since <批次>` 16.3 s → 9.3 s（剩下的是 WPS 自己的整簿重算）。
+- **回滚范围收窄（语义变化）**：`restore -Since <批次>` 只把本批写过的区域写回，**不再清空**批次之后别处新增的格（人改的也留着）；`diff -Since <批次>` 只比本批写过的区域，公式联动导致别处变化不在其中——要看联动就用整表 `snapshot`。`-Cells` 点名而日志里没有的格不动，报在 `notInJournal`。
+- **兼容**：v1.45 及以前落盘的整表批次文件仍可 `diff` / `restore`（按 `entries` 字段识别格式）。
+- **验证**：新增常驻回归 `tests\excel\run_journal.ps1`（断言在 `tests\excel\check_journal.py`）**40 项全过**（`write` 含多格公式 / `fill` / `replace` 的日志、对账、回滚、别处人工改动存活、只数真正不同的格、选择性回滚、旧全量快照路径不变）；`tests\run_all.ps1 -Layer fast` 10/10；`tests\excel\run_data.ps1` **228 PASS / 0 FAIL / 0 SKIP**；`tests\excel\multi-task\check_tasks.ps1` 15/15；真实文件实测见 `reference/excel-acceptance.md`「v1.46」。
+
 **版本 v1.45（2026-12-14）**：**Excel 大表提速——快照不再逐格问 COM，回滚与清洗改块写**。起因：用户反馈"在线处理数据量大的 Excel 文档总是很慢"。定位：`CaptureBook` 对每个非空单元格做 2 次 COM 往返取地址（`EtHelper.cs` 的 `range.Cells[i,j].Address`），实测 **1.86 ms/格**——6 万格 `snapshot` 106.7 s、`write` 改 1 格 105.6 s（每条 write 都自动拍整表批次快照），12 万格四条快照类命令全部撞包装层 180 s 读超时失败。
 
 - **P0 快照取址本地化**：`CaptureBook` 改为整块读值与公式 + 本地拼地址（`range.Row`/`range.Column` + `ColLetter`），快照文件格式、返回字段、`diff`/`restore` 语义都不变。实测 `snapshot`/`write`/`diff`/`restore`：6 万格 106.7 / 105.6 / 117.7 / 114.1 s → **2.6 / 2.8 / 2.7 / 2.8 s**；12 万格从 TIMEOUT（`-TimeoutSec 600` 实测 225.0 / 223.8 / 239.1 / 237.0 s）→ **2.6 / 2.5 / 2.9 / 2.7 s**；60 万格 **3.7–4.5 / 4.1–4.5 / 6.9–7.0 / 6.8–7.0 s**。新旧快照逐格对账 56,136 格一致、文件字节数相同。

@@ -271,23 +271,49 @@ internal static partial class Program
         }
 
         // ---- one write per row run, only the cells that changed
-        Dictionary<string, object> snap = BatchSnapshot(wb, "replace", new List<string> { b.Sheet });
+        List<ReplaceHit> ordered = new List<ReplaceHit>(hits);
+        ordered.Sort(delegate(ReplaceHit x, ReplaceHit y)
+        {
+            if (x.R != y.R) return x.R.CompareTo(y.R);
+            return x.C.CompareTo(y.C);
+        });
+        List<int[]> runs = new List<int[]>();   // {first index, last index} into ordered
+        for (int i2 = 0; i2 < ordered.Count; )
+        {
+            int j = i2;
+            while (j + 1 < ordered.Count && ordered[j + 1].R == ordered[i2].R && ordered[j + 1].C == ordered[j].C + 1) j++;
+            runs.Add(new int[] { i2, j });
+            i2 = j + 1;
+        }
+
+        // The batch journal holds only the runs that are about to change. replace never writes a
+        // formula cell, so what those cells held is their value.
+        List<JournalEntry> jentries = new List<JournalEntry>();
+        foreach (int[] run in runs)
+        {
+            ReplaceHit first = ordered[run[0]], last = ordered[run[1]];
+            JournalEntry e = new JournalEntry();
+            e.Sheet = b.Sheet;
+            e.Rows = 1; e.Cols = run[1] - run[0] + 1;
+            e.Address = e.Cols == 1
+                ? first.Cell
+                : ColLetter(b.Col0 + first.C - 1) + (b.Row0 + first.R - 1).ToString(CultureInfo.InvariantCulture)
+                  + ":" + ColLetter(b.Col0 + last.C - 1) + (b.Row0 + last.R - 1).ToString(CultureInfo.InvariantCulture);
+            List<object> row = new List<object>();
+            for (int k = run[0]; k <= run[1]; k++) row.Add(b.Grid[ordered[k].R, ordered[k].C]);
+            e.Formula = new List<object> { row };
+            jentries.Add(e);
+        }
+        Dictionary<string, object> snap = BatchJournal(wb, "replace", jentries);
+
         List<object> written = new List<object>();
         int ok = 0;
         PerfState perf = PerfOn();
         try
         {
-            List<ReplaceHit> ordered = new List<ReplaceHit>(hits);
-            ordered.Sort(delegate(ReplaceHit x, ReplaceHit y)
+            foreach (int[] run in runs)
             {
-                if (x.R != y.R) return x.R.CompareTo(y.R);
-                return x.C.CompareTo(y.C);
-            });
-            int i2 = 0;
-            while (i2 < ordered.Count)
-            {
-                int j = i2;
-                while (j + 1 < ordered.Count && ordered[j + 1].R == ordered[i2].R && ordered[j + 1].C == ordered[j].C + 1) j++;
+                int i2 = run[0], j = run[1];
                 int len = j - i2 + 1;
                 dynamic target = b.Range.Cells[ordered[i2].R, ordered[i2].C];
                 if (len > 1) target = target.Resize[1, len];
@@ -309,7 +335,6 @@ internal static partial class Program
                     one["after"] = ordered[k].After;
                     written.Add(one);
                 }
-                i2 = j + 1;
             }
         }
         catch (Exception e)
@@ -334,7 +359,7 @@ internal static partial class Program
         r2["applied"] = ok;
         r2["written"] = written;
         r2["preSnapshot"] = snap;
-        r2["undoNote"] = "spreadsheet edits cannot be undone with Ctrl+Z: pre-batch snapshot taken (preSnapshot.path); diff -Since <path> shows exactly this change, restore -Since <path> undoes it";
+        r2["undoNote"] = "spreadsheet edits cannot be undone with Ctrl+Z: a pre-batch journal was taken (preSnapshot.path); diff -Since <path> shows what this batch wrote, restore -Since <path> puts those ranges back";
         return r2;
     }
 }

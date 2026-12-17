@@ -28,6 +28,8 @@
 
 **Excel 大表提速（v1.45）**：`snapshot` / `write` / `fill` / `replace` / `diff` / `restore` 不再为每个非空格做 2 次 COM 往返取地址（实测 1.86 ms/格）——6 万格 `snapshot` **107 s → 2.5 s**，12 万格从 180 s 超时失败变成 **2.6 s**，60 万格 **3.6 s**，新旧快照逐格对账一致（56,136 格、文件字节数相同）；`restore` 与公式列上的 `clean` / `fillblanks` 改块写；外层命令要带 `-Mta`（每条命令 2.3 s → 0.67 s）；常驻 helper 忙时直接报 `DAEMON_BUSY`，不再起第二个进程把同一件事重做一遍。
 
+**批次快照改日志（v1.46）**：`write` / `fill` / `replace` 的自动回滚记录只存本批写入的区域（真实 113 万格的表上每条 `write` 14.9 MB → 225 字节，`diff`/`restore -Since <批次>` 8.0/16.3 s → 0.7/9.3 s）；回滚范围随之收窄——只撤本批、不再清空别处新增的格，`diff` 也不再含公式联动。显式 `snapshot` 仍是整表快照，v1.45 及以前的批次文件仍可读。
+
 **想验证"卡死是不是标记造成的"（v1.37）**：设 `WOC_HINT_OFF=1` 或建空文件 `%LOCALAPPDATA%\wps-office-cooperate\hint-off.txt`，三端就**只在文档内容区读写，完全不碰 WPS 的窗口标题/状态栏/可见性**（连自愈也停），读写命令照常可用；去掉即恢复。再设 `WOC_TRACE=1`（或 `trace-on.txt`）可把每次"写窗口/撤标记/自愈"记进 `trace-<app>.log`（毫秒时间戳）。实测对照：**零 helper 进程时双击打开 xlsx 也会让 `wps.exe` 崩在 `kprometheus.dll_unloaded`**（WPS 自身打开交接缺陷）；带标记关闭/撤标记实测 30–687 ms、0 崩溃——所以"关闭慢/重开空白"更可能来自 WPS 自身 + 脏文档关闭被晾住造成的僵尸窗口（`workbooks:[]` 但窗口还显示文件名 ⇒ 结束 `wps.exe` 重开）。
 
 v1.0 由 `wps-word-cooperate`（v0.8）与 `wps-excel-cooperate`（v0.6）于 2026-10-25 合并而成。原 Word 版曾托管在合集 [my-doc-skills](https://github.com/freeskychenjun/my-doc-skills)，合并后该目录已移除，此处为唯一维护位置。

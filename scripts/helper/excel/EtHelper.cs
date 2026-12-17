@@ -1842,37 +1842,88 @@ internal static partial class Program
         public string Expect;
         public object OldFormula;   // captured for rollback (Formula restores value+formula)
         public bool Single = true;  // one cell: Range.Text has a value; a block never does
+        public int Rows = 1;        // size of the target range
+        public int Cols = 1;
     }
 
-    /// <summary>Capture the given sheets and store as a numbered batch snapshot. Cheap:
-    /// only the sheets the batch touches, values+formulas in one bulk read each.</summary>
-    private static Dictionary<string, object> BatchSnapshot(dynamic wb, string cmd, List<string> sheetNames)
+    /// <summary>One range a batch is about to write, with what Range.Formula returned for it before
+    /// the write (a value or the formula text; an object[,] for a multi-cell range).</summary>
+    private sealed class JournalEntry
     {
-        HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string s in sheetNames) if (!string.IsNullOrEmpty(s)) set.Add(s);
-        if (set.Count == 0) set.Add("__none__");
-        Dictionary<string, object> cap = CaptureBook(wb, set);
-        cap.Remove("__none__");
+        public string Sheet;
+        public string Address;
+        public int Rows = 1;
+        public int Cols = 1;
+        public object Formula;   // scalar for one cell, a list of row lists for a block, null when the capture failed
+    }
+
+    /// <summary>Store what the ranges of this batch hold right now as a numbered batch journal.
+    /// Only the ranges the batch writes are captured, so the file is a few KB instead of a
+    /// whole-sheet dump (14.9 MB for one 338k-cell sheet, measured 2026-12-14) and a write on a big
+    /// sheet no longer pays for a full capture. diff -Since &lt;file&gt; compares exactly these
+    /// ranges; restore -Since &lt;file&gt; puts them back and leaves cells added elsewhere alone.
+    /// An explicit `snapshot` is still a whole-sheet capture.</summary>
+    private static Dictionary<string, object> BatchJournal(dynamic wb, string cmd, List<JournalEntry> entries)
+    {
         string dir = SnapDirOf(wb);
-        string safe = "batch";
         int seq = 1;
         string seqFile = Path.Combine(dir, "seq.txt");
         try { seq = int.Parse(File.ReadAllText(seqFile).Trim(), CultureInfo.InvariantCulture) + 1; } catch (Exception) { seq = 1; }
         File.WriteAllText(seqFile, seq.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
+
+        List<object> sheets = new List<object>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<object> list = new List<object>();
+        long cells = 0;
+        foreach (JournalEntry e in entries)
+        {
+            if (!string.IsNullOrEmpty(e.Sheet) && !seen.Contains(e.Sheet)) { seen.Add(e.Sheet); sheets.Add(e.Sheet); }
+            Dictionary<string, object> one = new Dictionary<string, object>();
+            one["sheet"] = e.Sheet;
+            one["range"] = e.Address;
+            one["rows"] = (long)e.Rows;
+            one["cols"] = (long)e.Cols;
+            one["formula"] = e.Formula;
+            list.Add(one);
+            cells += (long)e.Rows * e.Cols;
+        }
+        Dictionary<string, object> cap = new Dictionary<string, object>();
+        cap["format"] = "journal";
+        cap["taken"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         Dictionary<string, object> meta = new Dictionary<string, object>();
         meta["cmd"] = cmd;
         meta["seq"] = (long)seq;
-        meta["sheets"] = sheetNames;
+        meta["sheets"] = sheets;
+        meta["ranges"] = (long)entries.Count;
+        meta["cells"] = cells;
         cap["meta"] = meta;
+        cap["entries"] = list;
         string path = Path.Combine(dir, "batch" + seq + ".json");
         File.WriteAllText(path, Json.Write(cap), new UTF8Encoding(false));
-        int cells = 0;
-        foreach (object s in (List<object>)cap["sheets"]) cells += ((Dictionary<string, object>)((Dictionary<string, object>)s)["cells"]).Count;
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["path"] = path;
         r["seq"] = (long)seq;
         r["cells"] = cells;
+        r["ranges"] = (long)entries.Count;
+        r["format"] = "journal";
         return r;
+    }
+
+    /// <summary>What Range.Formula returned, as something Json.Write can store: a scalar for one
+    /// cell, a list of row lists for a block.</summary>
+    private static object JournalFormula(object raw, int rows, int cols)
+    {
+        object[,] block = raw as object[,];
+        if (block == null) return raw;
+        int r0 = block.GetLowerBound(0), c0 = block.GetLowerBound(1);
+        List<object> grid = new List<object>();
+        for (int r = 0; r < rows; r++)
+        {
+            List<object> row = new List<object>();
+            for (int c = 0; c < cols; c++) row.Add(r < block.GetLength(0) && c < block.GetLength(1) ? block[r0 + r, c0 + c] : null);
+            grid.Add(row);
+        }
+        return grid;
     }
 
     private static object WriteCells(Bag a)
@@ -1954,23 +2005,37 @@ internal static partial class Program
             }
         }
 
-        // Auto pre-batch snapshot of the affected sheets: rollback must never depend on
-        // the agent remembering to take one. The returned path also gives per-batch
-        // attribution (diff -Since <this file> = exactly what this batch changed).
-        Dictionary<string, object> batchSnap = BatchSnapshot(wb, "write", targets.Select(t => t.WsName()).Distinct().ToList());
-        string batchSnapPath = Convert.ToString(batchSnap["path"], CultureInfo.InvariantCulture);
-
-        // Capture old formulas for rollback, then write.
+        // Capture what the targets hold now (Range.Formula: value or formula text). It is both the
+        // rollback copy for a failure and the content of the batch journal.
         foreach (WriteTarget t in targets)
         {
             try
             {
                 int rows = (int)t.Range.Rows.Count, cols = (int)t.Range.Columns.Count;
                 t.Single = rows == 1 && cols == 1;
+                t.Rows = rows; t.Cols = cols;
                 t.OldFormula = t.Range.Formula;
             }
             catch (Exception) { t.OldFormula = null; }
         }
+
+        // Auto pre-batch journal: rollback must never depend on the agent remembering to take a
+        // snapshot. It holds only the ranges this batch writes (not the whole sheets); the returned
+        // path gives per-batch attribution (diff -Since <this file>) and undoes exactly this batch
+        // (restore -Since <this file>).
+        List<JournalEntry> jentries = new List<JournalEntry>();
+        string activeName = null;
+        foreach (WriteTarget t in targets)
+        {
+            JournalEntry e = new JournalEntry();
+            if (t.SheetName != null) e.Sheet = t.SheetName;
+            else { if (activeName == null) activeName = t.WsName(); e.Sheet = activeName; }
+            e.Address = t.Address;
+            e.Rows = t.Rows; e.Cols = t.Cols;
+            e.Formula = JournalFormula(t.OldFormula, e.Rows, e.Cols);
+            jentries.Add(e);
+        }
+        Dictionary<string, object> batchSnap = BatchJournal(wb, "write", jentries);
 
         List<object> applied = new List<object>();
         int written = 0;
@@ -2017,7 +2082,7 @@ internal static partial class Program
         r["applied"] = applied;
         r["count"] = applied.Count;
         r["preSnapshot"] = batchSnap;
-        r["undoNote"] = "spreadsheet edits cannot be undone with Ctrl+Z; pre-batch snapshot taken (see preSnapshot.path): diff -Since <path> shows exactly this batch's changes, restore -Since <path> undoes it";
+        r["undoNote"] = "spreadsheet edits cannot be undone with Ctrl+Z; a pre-batch journal was taken (see preSnapshot.path): diff -Since <path> shows what this batch wrote, restore -Since <path> puts those ranges back";
         return r;
     }
 
@@ -2068,7 +2133,12 @@ internal static partial class Program
         if (cols != 1) throw new Fail("BAD_ARGS", "fill supports a single column (got " + cols + "); write a values block for rectangles");
         if (rows < 2) throw new Fail("BAD_ARGS", "range needs at least 2 rows to fill");
 
-        Dictionary<string, object> batchSnap = BatchSnapshot(wb, "fill", new List<string> { Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture) });
+        JournalEntry je = new JournalEntry();
+        je.Sheet = Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture);
+        je.Address = Convert.ToString(TryGet(() => (object)range.Address[false, false], a.Str("range", "")), CultureInfo.InvariantCulture);
+        je.Rows = rows; je.Cols = cols;
+        try { je.Formula = JournalFormula(range.Formula, rows, cols); } catch (Exception) { je.Formula = null; }
+        Dictionary<string, object> batchSnap = BatchJournal(wb, "fill", new List<JournalEntry> { je });
         PerfState perf = PerfOn();
         try
         {
@@ -2732,6 +2802,7 @@ internal static partial class Program
             throw new Fail("BAD_ARGS", "snapshot not found: " + path + ". Take snapshot first (or pass -Since <file>).");
         Dictionary<string, object> capBefore = Json.Parse(File.ReadAllText(path, Encoding.UTF8)) as Dictionary<string, object>;
         if (capBefore == null) throw new Fail("BAD_ARGS", "snapshot file is not a JSON object: " + path);
+        if (capBefore.ContainsKey("entries")) return DiffJournal(a, wb, capBefore, path);
         Dictionary<string, CellState> before = FlattenSnapshot(capBefore);
 
         // compare only the sheets the snapshot covers
@@ -2808,6 +2879,7 @@ internal static partial class Program
 
         Dictionary<string, object> capBefore = Json.Parse(File.ReadAllText(path, Encoding.UTF8)) as Dictionary<string, object>;
         if (capBefore == null) throw new Fail("BAD_ARGS", "snapshot file is not a JSON object: " + path);
+        if (capBefore.ContainsKey("entries")) return RestoreJournal(a, wb, capBefore, path);
         Dictionary<string, CellState> before = FlattenSnapshot(capBefore);
         // restore must not touch sheets the snapshot does not cover
         HashSet<string> snapSheetsR = SnapshotSheetSet(capBefore);
@@ -3067,6 +3139,302 @@ internal static partial class Program
         foreach (object[] one in raw)
             runs.Add(new object[] { one[0], (string)one[2], one[3], null, 1, one[4] });
         return runs;
+    }
+
+    // ------------------------------------------------------------ batch journals (v1.46)
+    // A batch journal (what write / fill / replace store automatically) holds only the ranges that
+    // batch wrote, with the Formula each held before the write. diff and restore work on exactly
+    // those ranges; anything else - cells a human added, formula cells that merely recalculated -
+    // is outside the journal and is left alone. A full `snapshot` keeps the whole-sheet behaviour.
+
+    private sealed class JournalRange
+    {
+        public string Sheet;
+        public string Address;
+        public int Rows = 1, Cols = 1;
+        public int Row1 = 1, Col1 = 1;   // top-left cell in sheet coordinates
+        public object[,] Grid;           // 0-based [Rows, Cols]; null when the capture had failed
+    }
+
+    private static int JournalInt(object v, int fallback)
+    {
+        if (v is long) return (int)(long)v;
+        if (v is double) return (int)(double)v;
+        int n;
+        if (v != null && int.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), out n)) return n;
+        return fallback;
+    }
+
+    private static bool ParseA1Range(string addr, out int r1, out int c1, out int r2, out int c2)
+    {
+        r1 = c1 = r2 = c2 = 0;
+        if (addr == null) return false;
+        int colon = addr.IndexOf(':');
+        if (colon < 0)
+        {
+            if (!ParseA1(addr, out r1, out c1)) return false;
+            r2 = r1; c2 = c1;
+            return true;
+        }
+        if (!ParseA1(addr.Substring(0, colon), out r1, out c1)) return false;
+        return ParseA1(addr.Substring(colon + 1), out r2, out c2);
+    }
+
+    /// <summary>A journal cell value as the thing COM wants on write.</summary>
+    private static object JournalValue(object v)
+    {
+        if (v == null) return "";
+        if (v is double) return (double)v;
+        if (v is long) return (double)(long)v;
+        if (v is int) return (double)(int)v;
+        if (v is bool) return v;
+        return Convert.ToString(v, CultureInfo.InvariantCulture);
+    }
+
+    private static object[,] JournalGrid(object formula, int rows, int cols)
+    {
+        if (formula == null) return null;
+        object[,] grid = new object[rows, cols];
+        List<object> rowsList = formula as List<object>;
+        if (rowsList == null)
+        {
+            for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) grid[r, c] = formula;
+            return grid;
+        }
+        for (int r = 0; r < rows; r++)
+        {
+            List<object> row = r < rowsList.Count ? rowsList[r] as List<object> : null;
+            for (int c = 0; c < cols; c++) grid[r, c] = row != null && c < row.Count ? row[c] : null;
+        }
+        return grid;
+    }
+
+    private static List<JournalRange> JournalRanges(Dictionary<string, object> cap)
+    {
+        List<JournalRange> list = new List<JournalRange>();
+        List<object> entries = cap.ContainsKey("entries") ? cap["entries"] as List<object> : null;
+        if (entries == null) return list;
+        foreach (object raw in entries)
+        {
+            Dictionary<string, object> one = raw as Dictionary<string, object>;
+            if (one == null) continue;
+            JournalRange jr = new JournalRange();
+            jr.Sheet = one.ContainsKey("sheet") ? Convert.ToString(one["sheet"], CultureInfo.InvariantCulture) : "";
+            jr.Address = one.ContainsKey("range") ? Convert.ToString(one["range"], CultureInfo.InvariantCulture) : "";
+            jr.Rows = JournalInt(one.ContainsKey("rows") ? one["rows"] : null, 1);
+            jr.Cols = JournalInt(one.ContainsKey("cols") ? one["cols"] : null, 1);
+            if (jr.Rows < 1) jr.Rows = 1;
+            if (jr.Cols < 1) jr.Cols = 1;
+            int r1, c1, r2, c2;
+            if (ParseA1Range(jr.Address, out r1, out c1, out r2, out c2)) { jr.Row1 = r1; jr.Col1 = c1; }
+            jr.Grid = JournalGrid(one.ContainsKey("formula") ? one["formula"] : null, jr.Rows, jr.Cols);
+            list.Add(jr);
+        }
+        return list;
+    }
+
+    private static bool IsEmptyFormula(object v) { return v == null || (v is string && ((string)v).Length == 0); }
+
+    /// <summary>Two Range.Formula values are the same cell content (number, text, boolean, error).</summary>
+    private static bool FormulaSame(object a, object b)
+    {
+        string sa = a == null ? "" : Convert.ToString(a, CultureInfo.InvariantCulture);
+        string sb = b == null ? "" : Convert.ToString(b, CultureInfo.InvariantCulture);
+        if (string.Equals(sa, sb, StringComparison.Ordinal)) return true;
+        double da, db;
+        if (IsNum(a) && IsNum(b)
+            && double.TryParse(sa, NumberStyles.Float, CultureInfo.InvariantCulture, out da)
+            && double.TryParse(sb, NumberStyles.Float, CultureInfo.InvariantCulture, out db)) return da == db;
+        return false;
+    }
+
+    private static Dictionary<string, dynamic> SheetMapOf(dynamic wb)
+    {
+        Dictionary<string, dynamic> map = new Dictionary<string, dynamic>(StringComparer.OrdinalIgnoreCase);
+        int n = 0;
+        try { n = (int)wb.Worksheets.Count; } catch (Exception) { }
+        for (int s = 1; s <= n; s++)
+        {
+            dynamic ws = null;
+            try { ws = wb.Worksheets.Item(s); } catch (Exception) { continue; }
+            string nm = Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture);
+            map[nm] = ws;
+        }
+        return map;
+    }
+
+    /// <summary>diff against a batch journal: which cells of the ranges that batch wrote differ now.</summary>
+    private static object DiffJournal(Bag a, dynamic wb, Dictionary<string, object> cap, string path)
+    {
+        List<JournalRange> ranges = JournalRanges(cap);
+        Dictionary<string, dynamic> sheetMap = SheetMapOf(wb);
+        int max = a.Int("max", 200);
+        List<object> changed = new List<object>();
+        List<object> skippedMissingSheet = new List<object>();
+        List<object> notCaptured = new List<object>();
+        int total = 0;
+        foreach (JournalRange jr in ranges)
+        {
+            dynamic ws;
+            if (!sheetMap.TryGetValue(jr.Sheet, out ws)) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+            if (jr.Grid == null) { notCaptured.Add(jr.Sheet + "!" + jr.Address); continue; }
+            object[,] now;
+            try { now = ReadValues0(ws.Range(jr.Address).Formula); }
+            catch (Exception) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+            for (int r = 0; r < jr.Rows; r++)
+                for (int c = 0; c < jr.Cols; c++)
+                {
+                    object was = jr.Grid[r, c];
+                    object isNow = (r + 1 <= now.GetLength(0) && c + 1 <= now.GetLength(1)) ? now[r + 1, c + 1] : null;
+                    if (FormulaSame(was, isNow)) continue;
+                    total++;
+                    if (changed.Count >= max) continue;
+                    Dictionary<string, object> one = new Dictionary<string, object>();
+                    one["sheet"] = jr.Sheet;
+                    one["cell"] = ColLetter(jr.Col1 + c) + (jr.Row1 + r).ToString(CultureInfo.InvariantCulture);
+                    bool wasEmpty = IsEmptyFormula(was), nowEmpty = IsEmptyFormula(isNow);
+                    one["change"] = wasEmpty ? "added" : (nowEmpty ? "removed" : "changed");
+                    if (!wasEmpty) one["before"] = JsonCellValue(was);
+                    if (!nowEmpty) one["after"] = JsonCellValue(isNow);
+                    string fs = isNow as string;
+                    if (fs != null && fs.StartsWith("=", StringComparison.Ordinal)) one["formula"] = fs;
+                    changed.Add(one);
+                }
+        }
+        Dictionary<string, object> r2 = new Dictionary<string, object>();
+        r2["since"] = path;
+        r2["format"] = "journal";
+        r2["changes"] = changed;
+        r2["totalChanges"] = total;
+        if (total > max) r2["truncated"] = true;
+        if (skippedMissingSheet.Count > 0) r2["skippedMissingSheet"] = skippedMissingSheet;
+        if (notCaptured.Count > 0) r2["notCaptured"] = notCaptured;
+        r2["note"] = "batch journal: only the ranges this batch wrote are compared. Formula cells elsewhere that moved because the workbook recalculated are not covered - take a full snapshot before the batch to see those.";
+        return r2;
+    }
+
+    /// <summary>restore from a batch journal: put the ranges that batch wrote back to what they
+    /// held before it. Cells added elsewhere since the batch are NOT cleared (the journal does not
+    /// know them); -KeepExtras is accepted for symmetry and changes nothing.</summary>
+    private static object RestoreJournal(Bag a, dynamic wb, Dictionary<string, object> cap, string path)
+    {
+        List<JournalRange> ranges = JournalRanges(cap);
+        Dictionary<string, dynamic> sheetMap = SheetMapOf(wb);
+        string cellsSpec = a.Str("cells", null);
+        bool selective = cellsSpec != null && cellsSpec.Trim().Length > 0;
+        string defaultSheet = a.Str("sheet", null);
+        List<object> skippedMissingSheet = new List<object>();
+        List<object> notInJournal = new List<object>();
+        List<object> notCaptured = new List<object>();
+        List<object[]> plan = new List<object[]>();   // {ws, address, scalar | null, block | null, cells}
+
+        if (selective)
+        {
+            foreach (string raw in cellsSpec.Split(','))
+            {
+                string entry = raw.Trim();
+                if (entry.Length == 0) continue;
+                string sh, addr;
+                SplitRef(entry, out sh, out addr);
+                if (sh == null) sh = defaultSheet;
+                if (sh == null || addr == null) throw new Fail("BAD_ARGS", "cell entries must look like \"Sheet!C2\" (got \"" + entry + "\")");
+                int row, col;
+                if (!ParseA1(addr, out row, out col)) { notInJournal.Add(CellKeyOf(sh, addr)); continue; }
+                dynamic ws;
+                if (!sheetMap.TryGetValue(sh, out ws)) { skippedMissingSheet.Add(CellKeyOf(sh, addr)); continue; }
+                JournalRange hit = null;
+                JournalRange uncaptured = null;
+                foreach (JournalRange jr in ranges)
+                    if (string.Equals(jr.Sheet, sh, StringComparison.OrdinalIgnoreCase)
+                        && row >= jr.Row1 && row < jr.Row1 + jr.Rows && col >= jr.Col1 && col < jr.Col1 + jr.Cols)
+                    {
+                        if (jr.Grid != null) hit = jr; else uncaptured = jr;
+                    }
+                if (hit == null)
+                {
+                    if (uncaptured != null) notCaptured.Add(CellKeyOf(sh, addr)); else notInJournal.Add(CellKeyOf(sh, addr));
+                    continue;
+                }
+                plan.Add(new object[] { ws, addr, JournalValue(hit.Grid[row - hit.Row1, col - hit.Col1]), null, 1 });
+            }
+        }
+        else
+        {
+            foreach (JournalRange jr in ranges)
+            {
+                dynamic ws;
+                if (!sheetMap.TryGetValue(jr.Sheet, out ws)) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+                if (jr.Grid == null) { notCaptured.Add(jr.Sheet + "!" + jr.Address); continue; }
+                bool single = jr.Rows * jr.Cols == 1;
+                plan.Add(new object[] { ws, jr.Address, single ? JournalValue(jr.Grid[0, 0]) : null, single ? null : jr.Grid, jr.Rows * jr.Cols });
+            }
+        }
+
+        int restored = 0;
+        List<object[]> done = new List<object[]>();   // {ws, address, oldFormula, cells}
+        PerfState perf = PerfOn();
+        try
+        {
+            foreach (object[] p in plan)
+            {
+                dynamic ws = (dynamic)p[0];
+                string addr = (string)p[1];
+                dynamic range = ws.Range(addr);
+                object old = null;
+                try { old = range.Formula; } catch (Exception) { old = null; }
+                // Only the cells that really differ are counted; a range (or a listed cell) that
+                // already holds what the journal recorded is left alone.
+                object[,] now = ReadValues0(old);
+                object[,] block = p[3] as object[,];
+                int rows = block != null ? block.GetLength(0) : 1, cols = block != null ? block.GetLength(1) : 1;
+                int differ = 0;
+                for (int r = 0; r < rows; r++)
+                    for (int c = 0; c < cols; c++)
+                    {
+                        object was = block != null ? block[r, c] : p[2];
+                        object isNow = (r + 1 <= now.GetLength(0) && c + 1 <= now.GetLength(1)) ? now[r + 1, c + 1] : null;
+                        if (!FormulaSame(was, isNow)) differ++;
+                    }
+                if (differ == 0) continue;
+                done.Add(new object[] { ws, addr, old, p[4] });
+                if (block != null) range.Formula = block;
+                else range.Formula = p[2];
+                restored += differ;
+            }
+        }
+        catch (Exception e)
+        {
+            int rolledBack = 0, rolledCells = 0;
+            for (int k = done.Count - 1; k >= 0; k--)
+            {
+                try
+                {
+                    if (done[k][2] != null)
+                    {
+                        ((dynamic)done[k][0]).Range((string)done[k][1]).Formula = done[k][2];
+                        rolledBack++;
+                        rolledCells += (int)done[k][3];
+                    }
+                }
+                catch (Exception) { }
+            }
+            throw new Fail("COM_ERROR", "restore stopped after " + restored + " cell(s): " + Clean(e.Message) + "; rolled back " + rolledCells + " cell(s) in " + rolledBack + " block(s)");
+        }
+        finally { PerfOff(perf); }
+
+        Dictionary<string, object> res = new Dictionary<string, object>();
+        res["since"] = path;
+        res["format"] = "journal";
+        res["restored"] = restored;
+        res["cleared"] = 0;
+        res["ranges"] = ranges.Count;
+        if (skippedMissingSheet.Count > 0) res["skippedMissingSheet"] = skippedMissingSheet;
+        if (notInJournal.Count > 0) res["notInJournal"] = notInJournal;
+        if (notCaptured.Count > 0) res["notCaptured"] = notCaptured;
+        res["note"] = restored == 0
+            ? "the ranges already match the journal"
+            : "batch journal: only the ranges this batch wrote were put back; cells added elsewhere since the batch are left alone (a full snapshot restores those as well). In memory only - run diff to verify, then save.";
+        return res;
     }
 
     // ------------------------------------------------------------ misc

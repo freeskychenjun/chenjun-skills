@@ -16,7 +16,7 @@
 | P1 `search` 命中地址本地化（研究时新发现） | ✅ 已实施 | `EtHelper.cs` `SearchBook` |
 | P2 `write` 块写不取 `Text` | ✅ 已实施 | `EtHelper.cs` `WriteCells` |
 | P3 `snapshot -Sheet` 假告警 | ✅ 已实施 | `scripts/excel.ps1` `$paramCommandSkips` |
-| P2 批次快照改「日志式」 | ⏸ 未做（语义变化，需用户决定） | — |
+| P2 批次快照改「日志式」 | ✅ 已实施（v1.46，用户确认后） | `EtHelper.cs` `BatchJournal` / `DiffJournal` / `RestoreJournal`；`EtReplace.cs` |
 
 最终代码上的实测（文档写法、外层 STA 约 2.2 s/条）：
 
@@ -44,7 +44,7 @@
 
 这一轮又暴露并修掉一处：`restore` 原先把三千多条**公式没变**的联动格原样重写（83.8 s），现在不写（16.3 s），`diff` 用 `recalculated` 把"公式没变、只是重算"的格单独计数。回滚后 `diff` 仍有的 3,202 处全是这一类——文件缓存陈旧，重算后对不上，不是回滚失败。
 
-副作用：这张表一次 `snapshot` 落 33.9 MB、每条 `write` 再落 14.9 MB 到 `%LOCALAPPDATA%\wps-office-cooperate\excel-snapshots\<key>\`；20 条 write 就是 300 MB。「批次快照只存本批写入区域」能同时解决体积与耗时，目前**未做**。
+副作用：这张表一次显式 `snapshot` 落 33.9 MB 到 `%LOCALAPPDATA%\wps-office-cooperate\excel-snapshots\<key>\`。每条 `write` 另落 14.9 MB 的整表批次快照（20 条 write 就是 300 MB）——**v1.46 已改成只存本批写入区域的日志**：同一文件上 225 字节，`write` 11.7 s → 10.1 s，`diff`/`restore -Since <批次>` 8.0/16.3 s → 0.7/9.3 s；代价是回滚范围收窄（只撤本批、不清空别处新增的格，`diff` 不含公式联动）。
 
 ## 一、结论
 
