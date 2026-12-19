@@ -1,0 +1,30 @@
+diff --git a/scripts/helper/excel/EtHelper.cs b/scripts/helper/excel/EtHelper.cs
+index db38654..0d3e27b 100644
+--- a/scripts/helper/excel/EtHelper.cs
++++ b/scripts/helper/excel/EtHelper.cs
+@@ -2611,7 +2611,14 @@ internal static partial class Program
+             object[,] values = ReadValues(range);
+             object[,] formulas = ReadValues0(range.Formula);
+             Dictionary<string, object> cells = new Dictionary<string, object>();
++            // PERF EXPERIMENT: the address of cell (i,j) is row0+i-1 / col0+j-1 by construction,
++            // so ask COM for the origin once instead of Cells[i,j].Address twice per cell.
++            int row0 = (int)range.Row, col0 = (int)range.Column;
++            string[] letters = new string[cols + 1];
++            for (int j = 1; j <= cols; j++) letters[j] = ColLetter(col0 + j - 1);
+             for (int i = 1; i <= rows; i++)
++            {
++                string rowText = (row0 + i - 1).ToString(CultureInfo.InvariantCulture);
+                 for (int j = 1; j <= cols; j++)
+                 {
+                     object v = values[i, j]; object f = formulas[i, j];
+@@ -2622,8 +2629,9 @@ internal static partial class Program
+                     Dictionary<string, object> cell = new Dictionary<string, object>();
+                     if (hasV) cell["v"] = JsonCellValue(v);
+                     if (hasF) cell["f"] = fs;
+-                    cells[(string)range.Cells[i, j].Address[false, false]] = cell;
++                    cells[letters[j] + rowText] = cell;
+                 }
++            }
+             Dictionary<string, object> sheetCap = new Dictionary<string, object>();
+             sheetCap["name"] = name;
+             sheetCap["used"] = address;
