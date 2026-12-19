@@ -8,6 +8,7 @@
 |-------|------|
 | [wps-office-cooperate](wps-office-cooperate/) | 在 WPS 里实时协作修改 Word / Excel / PowerPoint：COM 驱动活文档、修订与批注、锚点校验、快照回滚、页面/幻灯片渲染核对 |
 | [single-html-report](single-html-report/) | 把成果做成一个零外链、离线可用、手机友好的单文件 HTML：AI skill + 组装/自检/浏览器验证脚本 |
+| [cad-cooperate](cad-cooperate/) | 在中望CAD / AutoCAD / 浩辰CAD 已打开的图纸里实时读写：COM 晚绑定 + 常驻 daemon + 锚点校验回滚，15 条正交命令 |
 
 ## 安装
 
@@ -22,4 +23,4 @@ git clone https://github.com/freeskychenjun/chenjun-skills.git
 ## 仓库约定
 
 - 每个 skill 一个顶层目录，目录名即 skill 名。
-- `wps-office-cooperate`、`single-html-report` 以 git subtree 迁入（保留完整历史），今后在本仓库统一维护。
+- `wps-office-cooperate`、`single-html-report`、`cad-cooperate` 以 git subtree 迁入（保留完整历史），今后在本仓库统一维护。
