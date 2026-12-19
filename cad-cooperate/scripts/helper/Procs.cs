@@ -1,0 +1,126 @@
+// Procs.cs - process enumeration (the finish command reports it; acceptance requires that
+// no CAD process is left behind after a run).
+//
+// Moved verbatim out of CadHelper.cs (plan 5.1 batch 2, 2026-11-05; pure move). The class
+// body, its filters and its messages are byte-identical to the pre-split file.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Management;
+
+namespace CadHelper
+{
+    // ======================================================================================
+    // Process enumeration (finish reports it; acceptance requires 0 zwcad left behind)
+    // ======================================================================================
+    internal static class Procs
+    {
+        // ZWCAD-only scan, kept for callers/tests that still ask about that one family.
+        // doctor/finish no longer use it: they go through Family()/FamilyCount(kind) so GstarCAD
+        // and AutoCAD are counted too.
+        public static List<object> Zwcad()
+        {
+            List<object> found = new List<object>();
+            try
+            {
+                Process[] all = Process.GetProcesses();
+                foreach (Process p in all)
+                {
+                    try
+                    {
+                        string nm = p.ProcessName;
+                        if (nm != null && nm.ToLowerInvariant().IndexOf("zwcad", StringComparison.Ordinal) >= 0)
+                        {
+                            JMap m = new JMap();
+                            m.Add("name", nm);
+                            m.Add("pid", p.Id);
+                            found.Add(m);
+                        }
+                    }
+                    catch (Exception) { }
+                    finally { try { p.Dispose(); } catch (Exception) { } }
+                }
+            }
+            catch (Exception) { }
+            return found;
+        }
+
+        public static int ZwcadCount() { return Zwcad().Count; }
+
+        /// <summary>Processes of the product family we drive: "acad" for AutoCAD, "gcad" for
+        /// GstarCAD (浩辰CAD's executable is gcad.exe), "zwcad" for ZWCAD. "any"/empty counts ALL
+        /// families (that is what `-App any` means once a request never named a product, and what
+        /// `finish` must sweep then). The needles live in Kinds so the offline tests cover them.</summary>
+        public static List<object> Family(string kind)
+        {
+            List<object> found = new List<object>();
+            try
+            {
+                foreach (Process p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        string nm = p.ProcessName;
+                        if (Kinds.ProcessMatches(nm, kind))
+                        {
+                            JMap m = new JMap();
+                            m.Add("name", nm);
+                            m.Add("pid", p.Id);
+                            found.Add(m);
+                        }
+                    }
+                    catch (Exception) { }
+                    finally { try { p.Dispose(); } catch (Exception) { } }
+                }
+            }
+            catch (Exception) { }
+            return found;
+        }
+
+
+        /// <summary>Hidden automation instances of the product family (MainWindowHandle == 0 and a
+        /// command line that asks for /Automation or -Embedding). Used by `finish -SweepHidden`.</summary>
+        internal static List<object> HiddenAutomation(string kind)
+        {
+            List<object> list = new List<object>();
+            try
+            {
+                using (System.Management.ManagementObjectSearcher searcher = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine, ExecutablePath FROM Win32_Process"))
+                {
+                    foreach (System.Management.ManagementObject mo in searcher.Get())
+                    {
+                        try
+                        {
+                            string cmdline = mo["CommandLine"] as string;
+                            string exePath = mo["ExecutablePath"] as string;
+                            int pid = Convert.ToInt32(mo["ProcessId"], CultureInfo.InvariantCulture);
+                            if (cmdline == null) continue;
+                            if (!Kinds.ProcessMatches(cmdline, kind)) continue;
+                            bool automation = cmdline.IndexOf("Automation", StringComparison.OrdinalIgnoreCase) >= 0
+                                || cmdline.IndexOf("-Embedding", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!automation) continue;
+                            bool hidden = false;
+                            try { using (Process p2 = Process.GetProcessById(pid)) { hidden = p2.MainWindowHandle == IntPtr.Zero; } }
+                            catch (Exception) { continue; }
+                            if (!hidden) continue;
+                            JMap m = new JMap();
+                            m.Add("pid", pid);
+                            m.Add("exePath", exePath);
+                            m.Add("commandLine", cmdline);
+                            m.Add("hidden", true);
+                            list.Add(m);
+                        }
+                        catch (Exception) { }
+                        finally { mo.Dispose(); }
+                    }
+                }
+            }
+            catch (Exception) { }
+            return list;
+        }
+        public static int FamilyCount(string kind) { return Family(kind).Count; }
+    }
+}
