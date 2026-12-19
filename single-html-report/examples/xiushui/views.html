@@ -1,0 +1,95 @@
+<!-- ============ 总览 ============ -->
+  <section class="view" id="view-overview">
+    <div class="kpis" id="kpis"></div>
+    <div class="card">
+      <h2 class="h2">水系与测站示意图</h2>
+      <img class="fig" id="fig" alt="修水水系及主要测站示意图" loading="lazy">
+    </div>
+    <div class="card">
+      <h2 class="h2">关于这个文件</h2>
+      <p>修水水系 <strong>2024 年汛期</strong>成果一览：河道、测站与关键水文要素。数据、图表与图片全部内嵌在这一个 HTML 文件里，<strong>离线可用</strong>（仅在线底图需联网）。</p>
+      <p class="note">操作：底部（手机）或顶部（电脑）切换视图；地图上点测站看详情；图表可点数据点查数值。</p>
+      <p class="note">{{SIZE_INFO}}</p>
+    </div>
+    <div class="card">
+      <h2 class="h2">河道清单</h2>
+      <div class="tblwrap"><table id="t-rivers"></table></div>
+    </div>
+  </section>
+
+  <!-- ============ 地图 ============ -->
+  <section class="view" id="view-map">
+    <div class="mapbar">
+      <button class="btn sm pri" data-base="高德卫星">卫星影像</button>
+      <button class="btn sm" data-base="高德街道">街道地图</button>
+      <button class="btn sm" id="fitAll">回到全图</button>
+      <span class="note">点击测站查看详情</span>
+    </div>
+    <div class="mapwrap">
+      <div id="map"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </section>
+
+  <!-- ============ 图表 ============ -->
+  <section class="view charts" id="view-chart">
+    <div class="card">
+      <h2 class="h2">虬津站 2024 年汛期逐日水位、流量与永修站降水 <span class="note">点数据点查数值</span></h2>
+      <div class="c" id="c1"></div>
+    </div>
+    <div class="card">
+      <h2 class="h2">靖安站 2024 年汛期洪水水文要素摘录 <span class="note">小时级摘录 · 下方滑块可缩放</span></h2>
+      <div class="c" id="c2"></div>
+    </div>
+  </section>
+
+  <!-- ============ 数据 ============ -->
+  <section class="view" id="view-data">
+    <div class="card">
+      <h2 class="h2">测站信息</h2>
+      <div class="tblwrap"><table id="t-stations"></table></div>
+    </div>
+    <div class="card">
+      <h2 class="h2">虬津站逐日水位流量（2024-06-01 — 2024-07-31）</h2>
+      <div class="tblwrap scroll"><table id="t-daily"></table></div>
+    </div>
+    <div class="card">
+      <h2 class="h2">汛期特征值</h2>
+      <div class="tblwrap"><table id="t-stats"></table></div>
+    </div>
+  </section>
+
+  <!-- ============ 媒体 ============ -->
+  <section class="view" id="view-media">
+    <div class="card">
+      <h2 class="h2">示例视频 <span class="note">H.264 · <span id="v-demo-size"></span></span></h2>
+      <video id="v" playsinline webkit-playsinline x5-video-player-type="h5" x5-video-player-fullscreen="true" controls preload="metadata"></video>
+    </div>
+    <div class="card">
+      <h2 class="h2">语音说明 <span class="note">MP3 · <span id="a-demo-size"></span></span></h2>
+      <audio id="a" controls preload="none"></audio>
+    </div>
+    <p class="note">提示：视频与语音首次打开时需几秒解码。</p>
+  </section>
+
+  <!-- ============ 计算 ============ -->
+  <section class="view" id="view-calc">
+    <div class="card calc">
+      <h2 class="h2">洪峰模数</h2>
+      <div class="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;max-width:760px">
+        <label style="display:grid;gap:6px;font-size:13px;color:var(--ink2)">洪峰流量 Q（m³/s）<input type="number" inputmode="decimal" id="q1" placeholder="如 4410" style="width:100%"></label>
+        <label style="display:grid;gap:6px;font-size:13px;color:var(--ink2)">集水面积 F（km²）<input type="number" inputmode="decimal" id="f1" placeholder="如 9497" style="width:100%"></label>
+        <button class="btn sm" data-q="4410" data-f="9497" style="justify-self:start">填入示例值</button></div>
+      <div class="res" id="r1" style="font-size:14px;color:var(--ink3);font-weight:400;margin:12px 0 6px">输入数值后显示结果</div>
+      <div class="note">q = Q / F（m³/s·km⁻²），同时给出 L/(s·km²)。</div>
+    </div>
+    <div class="card calc">
+      <h2 class="h2">时段洪量</h2>
+      <div class="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;max-width:760px">
+        <label style="display:grid;gap:6px;font-size:13px;color:var(--ink2)">平均流量 Q̄（m³/s）<input type="number" inputmode="decimal" id="q2" placeholder="如 1200" style="width:100%"></label>
+        <label style="display:grid;gap:6px;font-size:13px;color:var(--ink2)">时段 Δt（h）<input type="number" inputmode="decimal" id="t2" placeholder="如 24" style="width:100%"></label>
+        <button class="btn sm" data-t="24" style="justify-self:start">填入 24 h</button></div>
+      <div class="res" id="r2" style="font-size:14px;color:var(--ink3);font-weight:400;margin:12px 0 6px">输入数值后显示结果</div>
+      <div class="note">W = Q̄ × Δt × 0.36（万 m³）。</div>
+    </div>
+  </section>
