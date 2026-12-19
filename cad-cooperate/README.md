@@ -116,8 +116,8 @@ CAD 里的 AI 助手通常只有两条路：**离线改文件**（ezdxf/ODA：�
 ### 拉下来跑第一条命令
 
 ```powershell
-git clone https://github.com/freeskychenjun/cad-cooperate.git
-cd cad-cooperate
+git clone https://github.com/freeskychenjun/chenjun-skills.git
+cd chenjun-skills/cad-cooperate
 
 # 环境自检：没开 CAD 也应正常返回一段 JSON（ok:false + NO_INSTANCE），而不是崩或弹窗
 .\scripts\cad.cmd doctor

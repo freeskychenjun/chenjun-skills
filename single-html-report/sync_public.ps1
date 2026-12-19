@@ -22,7 +22,7 @@ try {
         $sha = (git rev-parse --short dev)
         if ($changed) { git commit -q -m ("sync from dev " + $sha); Write-Output ("committed snapshot of dev " + $sha) }
         git push -q origin public:main
-        if ($changed) { Write-Output "pushed -> https://github.com/freeskychenjun/single-html-report (main)" } else { Write-Output "pushed (no changes)" }
+        if ($changed) { Write-Output "pushed -> https://github.com/freeskychenjun/chenjun-skills (main)" } else { Write-Output "pushed (no changes)" }
     }
 } finally {
     git checkout -q dev
