@@ -138,7 +138,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
     # Fresh daemon so the small lease actually applies (an earlier session may hold one alive).
     run("serve", "-Action", "reset")
@@ -185,7 +185,7 @@ def main():
     ok &= check("finish turned the intent off", intent_on() is False)
     ok &= check("no prefix after finish", not any(TAG in t for t in our_titles()), our_titles())
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

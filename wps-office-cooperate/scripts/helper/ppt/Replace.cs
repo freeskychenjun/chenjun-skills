@@ -83,6 +83,8 @@ internal static partial class Program
         public string Where = "body";
         public string Path = "";   // stable identity inside the deck
         public string Name = "";
+        public string SlideId = "";
+        public string ShapeId = "";
         public dynamic Frame;      // shape: .TextFrame.TextRange
         public dynamic Plain;      // header/footer/date object: .Text string
 
@@ -333,6 +335,8 @@ internal static partial class Program
             dynamic s = null;
             try { s = p.Slides.Item(k); } catch (Exception) { continue; }
             c.Slides++;
+            string slideId = SlideIdOf(s);
+            int slotStart = slots.Count;
 
             try
             {
@@ -362,6 +366,7 @@ internal static partial class Program
                 }
                 catch (Exception) { }
             }
+            for (int q = slotStart; q < slots.Count; q++) if (slots[q].Slide == k) slots[q].SlideId = slideId;
         }
 
         // per-scope slot counts, for the report: a "how much did it even look at" line
@@ -461,6 +466,7 @@ internal static partial class Program
         slot.Where = where;
         slot.Path = path;
         slot.Name = name;
+        slot.ShapeId = ShapeIdOf(sh);
         slot.Frame = sh;
         slots.Add(slot);
         c.TextSlots++;
@@ -779,22 +785,65 @@ internal static partial class Program
         return SnapFile(p, "prereplace");
     }
 
+    private sealed class RestoreSlotPlan
+    {
+        public TextSlot Slot;
+        public string Want = "";
+        public string Now = "";
+        public int Slide;
+        public string Where = "";
+        public string Name = "";
+        public string Path = "";
+    }
+
     private static string WriteSlotSnapshot(dynamic p, List<TextSlot> slots)
     {
+        List<object> slideIds = new List<object>();
+        List<object> slideKeys = new List<object>();
+        try
+        {
+            List<object> state = DeckState(p);
+            for (int k = 0; k < state.Count; k++)
+            {
+                slideKeys.Add(SlideKeyOf((List<object>)state[k]));
+                string sid = "";
+                try { dynamic sl = p.Slides.Item(k + 1); sid = SlideIdOf(sl); } catch (Exception) { }
+                slideIds.Add(sid);
+            }
+        }
+        catch (Exception) { }
         List<object> cells = new List<object>();
         foreach (TextSlot slot in slots)
         {
             string t;
             try { t = slot.Text(); } catch (Exception) { continue; }
+            string sid = slot.SlideId ?? "";
+            string skey = "";
+            if (slot.Slide > 0)
+            {
+                if (sid.Length == 0 && slot.Slide <= slideIds.Count && slideIds[slot.Slide - 1] != null)
+                    sid = Convert.ToString(slideIds[slot.Slide - 1], CultureInfo.InvariantCulture);
+                if (slot.Slide <= slideKeys.Count && slideKeys[slot.Slide - 1] != null)
+                    skey = Convert.ToString(slideKeys[slot.Slide - 1], CultureInfo.InvariantCulture);
+            }
             cells.Add(new Dictionary<string, object> {
                 { "slide", slot.Slide }, { "where", slot.Where }, { "path", slot.Path },
-                { "name", slot.Name }, { "text", t }
+                { "name", slot.Name }, { "text", t },
+                { "slideId", sid }, { "shapeId", slot.ShapeId ?? "" }, { "slideKey", skey }
             });
         }
+        string full = "";
+        try { full = FullPathOf(Convert.ToString(TryGet(() => (object)p.FullName, ""), CultureInfo.InvariantCulture)); }
+        catch (Exception) { full = ""; }
         Dictionary<string, object> snap = new Dictionary<string, object>();
         snap["at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        snap["version"] = 2;
         snap["kind"] = "text-slots";
         snap["doc"] = Convert.ToString(TryGet(() => (object)p.Name, "?"), CultureInfo.InvariantCulture);
+        snap["docPath"] = full;
+        snap["docKey"] = DocKey(full);
+        snap["slideIds"] = slideIds;
+        snap["slideKeys"] = slideKeys;
         snap["cells"] = cells;
         string path = SlotSnapshotPath(p);
         try { File.WriteAllText(path, Json.Write(snap), new UTF8Encoding(false)); }
@@ -802,9 +851,133 @@ internal static partial class Program
         return path;
     }
 
+    private static bool SlotPathEquals(TextSlot ts, string where, string path)
+    {
+        return string.Equals(ts.Where ?? "", where ?? "", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(ts.Path ?? "", path ?? "", StringComparison.Ordinal);
+    }
+
+    private static void PlanSlotCells(
+        List<Bag> cells, List<TextSlot> liveCandidates, int snapSlide, int liveSlide,
+        HashSet<string> wanted, List<RestoreSlotPlan> plans, HashSet<TextSlot> usedTargets,
+        List<object> conflicts, ref int missing)
+    {
+        bool liveHasShapeIds = false;
+        foreach (TextSlot ts in liveCandidates) if (ts.ShapeId != null && ts.ShapeId.Length > 0) { liveHasShapeIds = true; break; }
+        foreach (Bag cell in cells)
+        {
+            int slide = cell.Int("slide", snapSlide);
+            string where = cell.Str("where", "body");
+            string path = cell.Str("path", "");
+            string want = cell.Str("text", "");
+            string name = cell.Str("name", "");
+            if (wanted != null && !wanted.Contains(name) && !wanted.Contains(path)
+                && !wanted.Contains(slide.ToString(CultureInfo.InvariantCulture) + "!" + name)) continue;
+            string cellShapeId = NormalizeIdentityId(cell.Str("shapeId", ""));
+
+            if (cellShapeId.Length > 0 && liveHasShapeIds)
+            {
+                List<TextSlot> cands = new List<TextSlot>();
+                foreach (TextSlot ts in liveCandidates) if (IdEquals(ts.ShapeId, cellShapeId)) cands.Add(ts);
+                if (cands.Count > 1)
+                {
+                    List<TextSlot> narrowed = new List<TextSlot>();
+                    foreach (TextSlot ts in cands) if (SlotPathEquals(ts, where, path)) narrowed.Add(ts);
+                    if (narrowed.Count >= 1) cands = narrowed;
+                }
+                if (cands.Count == 1)
+                {
+                    TextSlot target = cands[0];
+                    if (usedTargets.Contains(target))
+                    {
+                        conflicts.Add(RestoreConflict("DUPLICATE_SHAPE_TARGET",
+                            "more than one snapshot slot resolves to the same current text shape (slide " + slide + ", shape \"" + name + "\")",
+                            snapSlide, name));
+                        continue;
+                    }
+                    usedTargets.Add(target);
+                    string now;
+                    try { now = target.Text(); } catch (Exception) { now = null; }
+                    if (now != null && string.Equals(now, want, StringComparison.Ordinal)) continue;
+                    RestoreSlotPlan plan = new RestoreSlotPlan();
+                    plan.Slot = target;
+                    plan.Want = want;
+                    plan.Now = now == null ? "" : now;
+                    plan.Slide = liveSlide;
+                    plan.Where = where;
+                    plan.Name = name;
+                    plan.Path = path;
+                    plans.Add(plan);
+                    continue;
+                }
+                if (cands.Count > 1)
+                {
+                    conflicts.Add(RestoreConflict("AMBIGUOUS_SHAPE_ID",
+                        "multiple current text slots on slide " + slide + " carry shape id " + cellShapeId,
+                        snapSlide, name));
+                    continue;
+                }
+                missing++;
+                continue;
+            }
+
+            int snapPathCount = 0;
+            foreach (Bag other in cells)
+            {
+                string ow = other.Str("where", "body");
+                string op = other.Str("path", "");
+                if (string.Equals(ow, where, StringComparison.OrdinalIgnoreCase) && string.Equals(op, path, StringComparison.Ordinal))
+                    snapPathCount++;
+            }
+            if (snapPathCount > 1)
+            {
+                conflicts.Add(RestoreConflict("AMBIGUOUS_SHAPE_PATH",
+                    "snapshot has " + snapPathCount + " slots at " + where + " path \"" + path + "\" and no stable shape id disambiguates them",
+                    snapSlide, name));
+                continue;
+            }
+            List<TextSlot> pathMatches = new List<TextSlot>();
+            foreach (TextSlot ts in liveCandidates) if (SlotPathEquals(ts, where, path)) pathMatches.Add(ts);
+            if (pathMatches.Count > 1)
+            {
+                conflicts.Add(RestoreConflict("AMBIGUOUS_SHAPE_PATH",
+                    "current slide " + slide + " has " + pathMatches.Count + " slots at " + where + " path \"" + path + "\"",
+                    snapSlide, name));
+                continue;
+            }
+            if (pathMatches.Count == 0)
+            {
+                missing++;
+                continue;
+            }
+            TextSlot targetByPath = pathMatches[0];
+            if (usedTargets.Contains(targetByPath))
+            {
+                conflicts.Add(RestoreConflict("DUPLICATE_SHAPE_TARGET",
+                    "more than one snapshot slot resolves to the same current text shape (slide " + slide + ", shape \"" + name + "\")",
+                    snapSlide, name));
+                continue;
+            }
+            usedTargets.Add(targetByPath);
+            string nowByPath;
+            try { nowByPath = targetByPath.Text(); } catch (Exception) { nowByPath = null; }
+            if (nowByPath != null && string.Equals(nowByPath, want, StringComparison.Ordinal)) continue;
+            RestoreSlotPlan plan2 = new RestoreSlotPlan();
+            plan2.Slot = targetByPath;
+            plan2.Want = want;
+            plan2.Now = nowByPath == null ? "" : nowByPath;
+            plan2.Slide = liveSlide;
+            plan2.Where = where;
+            plan2.Name = name;
+            plan2.Path = path;
+            plans.Add(plan2);
+        }
+    }
+
     /// <summary>Called from RestoreCmd when the snapshot on disk is a text-slot one
     /// (the shape written by `replace`), which covers groups, table cells, notes and
-    /// header/footer as well - the plain snapshot only carries top-level shape text.</summary>
+    /// header/footer as well - the plain snapshot only carries top-level shape text.
+    /// Document, slide and shape identity are checked before any write.</summary>
     private static object RestoreSlots(dynamic p, Bag snap, string only, string snapPath)
     {
         HashSet<string> wanted = null;
@@ -814,40 +987,112 @@ internal static partial class Program
             foreach (string raw in only.Split(',')) if (raw.Trim().Length > 0) wanted.Add(raw.Trim());
         }
 
-        Counts counts = new Counts();
-        List<TextSlot> slots = CollectTextSlots(p, ParseReplaceScopes("all"), null, counts);
-        Dictionary<string, TextSlot> index = new Dictionary<string, TextSlot>(StringComparer.Ordinal);
-        foreach (TextSlot slot in slots)
-        {
-            string key = slot.Slide + "|" + slot.Where + "|" + slot.Path;
-            if (!index.ContainsKey(key)) index[key] = slot;
-        }
-
-        int restored = 0, missing = 0, failed = 0;
-        List<object> details = new List<object>();
-        foreach (object o in snap.List("cells"))
+        List<object> rawCells = snap.List("cells");
+        List<object> topSlideIds = snap.Has("slideIds") ? snap.List("slideIds") : null;
+        List<object> topSlideKeys = snap.Has("slideKeys") ? snap.List("slideKeys") : null;
+        Dictionary<int, List<Bag>> bySlide = new Dictionary<int, List<Bag>>();
+        List<int> slideOrder = new List<int>();
+        foreach (object o in rawCells)
         {
             Bag cell = new Bag(o);
-            int slide = cell.Int("slide", 0);
-            string where = cell.Str("where", "body");
-            string path = cell.Str("path", "");
-            string want = cell.Str("text", "");
-            string name = cell.Str("name", "");
-            if (wanted != null && !wanted.Contains(name) && !wanted.Contains(path)
-                && !wanted.Contains(slide.ToString(CultureInfo.InvariantCulture) + "!" + name)) continue;
+            int sNo = cell.Int("slide", 0);
+            if (!bySlide.ContainsKey(sNo)) { bySlide[sNo] = new List<Bag>(); slideOrder.Add(sNo); }
+            bySlide[sNo].Add(cell);
+        }
 
-            TextSlot slot;
-            if (!index.TryGetValue(slide + "|" + where + "|" + path, out slot)) { missing++; continue; }
-            string now;
-            try { now = slot.Text(); } catch (Exception) { failed++; continue; }
-            if (string.Equals(now, want, StringComparison.Ordinal)) continue;
+        Counts counts = new Counts();
+        List<TextSlot> liveSlots = CollectTextSlots(p, ParseReplaceScopes("all"), null, counts);
+
+        // Build snapshot page identities from the new per-cell fields, with the legacy
+        // path (derive a page key from its cells) as the fallback.
+        List<SnapSlideInfo> snapSlides = new List<SnapSlideInfo>();
+        foreach (int sNo in slideOrder)
+        {
+            if (sNo <= 0) continue;
+            SnapSlideInfo si = new SnapSlideInfo();
+            si.Index = sNo;
+            if (topSlideIds != null && sNo >= 1 && sNo <= topSlideIds.Count && topSlideIds[sNo - 1] != null)
+                si.Id = NormalizeIdentityId(Convert.ToString(topSlideIds[sNo - 1], CultureInfo.InvariantCulture));
+            if (topSlideKeys != null && sNo >= 1 && sNo <= topSlideKeys.Count && topSlideKeys[sNo - 1] != null)
+                si.Key = Convert.ToString(topSlideKeys[sNo - 1], CultureInfo.InvariantCulture);
+            foreach (Bag cell in bySlide[sNo])
+            {
+                SnapShapeInfo sh = new SnapShapeInfo();
+                sh.Index = si.Shapes.Count + 1;
+                sh.Name = cell.Str("name", "");
+                sh.Where = cell.Str("where", "body");
+                sh.Path = cell.Str("path", "");
+                sh.Text = cell.Str("text", "");
+                sh.Id = NormalizeIdentityId(cell.Str("shapeId", ""));
+                si.Shapes.Add(sh);
+                if (si.Id.Length == 0) si.Id = NormalizeIdentityId(cell.Str("slideId", ""));
+                if (si.Key.Length == 0) si.Key = cell.Str("slideKey", "");
+            }
+            if (si.Key.Length == 0) si.Key = SlideKeyFromSnapShapes(si.Shapes);
+            snapSlides.Add(si);
+        }
+
+        List<SnapSlideInfo> liveSlides = CollectLiveSlides(p);
+        List<SlideIdentityInfo> snapIds = IdentitiesOf(snapSlides);
+        List<SlideIdentityInfo> liveIds = IdentitiesOf(liveSlides);
+        bool liveHasSlideIds = HasAnySlideId(liveSlides);
+        List<RestoreSlotPlan> plans = new List<RestoreSlotPlan>();
+        HashSet<TextSlot> usedTargets = new HashSet<TextSlot>();
+        List<object> conflicts = new List<object>();
+        int missing = 0;
+
+        foreach (SnapSlideInfo ss in snapSlides)
+        {
+            SlideIdentityInfo snapRef = new SlideIdentityInfo();
+            snapRef.Index = ss.Index;
+            snapRef.Id = ss.Id;
+            snapRef.Key = ss.Key;
+            SlideIdentityInfo match;
+            string code, detail;
+            bool slideMissing;
+            if (!ResolveSlideMatch(snapRef, snapIds, liveIds, liveHasSlideIds, out match, out code, out detail, out slideMissing))
+            {
+                if (slideMissing) { missing += bySlide[ss.Index].Count; continue; }
+                conflicts.Add(RestoreConflict(code, detail, ss.Index, ""));
+                continue;
+            }
+            List<TextSlot> liveOnSlide = new List<TextSlot>();
+            foreach (TextSlot ts in liveSlots) if (ts.Slide == match.Index) liveOnSlide.Add(ts);
+            PlanSlotCells(bySlide[ss.Index], liveOnSlide, ss.Index, match.Index, wanted, plans, usedTargets, conflicts, ref missing);
+        }
+        if (bySlide.ContainsKey(0))
+        {
+            List<TextSlot> masterSlots = new List<TextSlot>();
+            foreach (TextSlot ts in liveSlots) if (ts.Slide == 0) masterSlots.Add(ts);
+            PlanSlotCells(bySlide[0], masterSlots, 0, 0, wanted, plans, usedTargets, conflicts, ref missing);
+        }
+
+        if (conflicts.Count > 0)
+        {
+            Dictionary<string, object> refused = new Dictionary<string, object>();
+            refused["since"] = snapPath;
+            refused["restored"] = 0;
+            refused["failed"] = 0;
+            refused["refused"] = true;
+            refused["applied"] = false;
+            if (missing > 0) refused["missing"] = missing;
+            refused["conflicts"] = conflicts;
+            refused["note"] = "restore refused before any write: " + conflicts.Count
+                + " identity conflict(s). Page numbers are not used as identity; take a fresh snapshot or restore by explicit target.";
+            return refused;
+        }
+
+        int restored = 0, failed = 0;
+        List<object> details = new List<object>();
+        foreach (RestoreSlotPlan plan in plans)
+        {
             try
             {
-                slot.SetWhole(want);
+                plan.Slot.SetWhole(plan.Want);
                 restored++;
                 details.Add(new Dictionary<string, object> {
-                    { "slide", slide }, { "where", where }, { "shape", name },
-                    { "now", Clip(now, 50) }, { "restored", Clip(want, 50) }
+                    { "slide", plan.Slide }, { "where", plan.Where }, { "shape", plan.Name },
+                    { "now", Clip(plan.Now, 50) }, { "restored", Clip(plan.Want, 50) }
                 });
             }
             catch (Exception e)
@@ -855,7 +1100,7 @@ internal static partial class Program
                 // v1.41: say why a restore failed instead of only counting it.
                 failed++;
                 details.Add(new Dictionary<string, object> {
-                    { "slide", slide }, { "where", where }, { "shape", name },
+                    { "slide", plan.Slide }, { "where", plan.Where }, { "shape", plan.Name },
                     { "error", Clean(e.GetType().Name + ": " + e.Message) }
                 });
             }
@@ -868,6 +1113,7 @@ internal static partial class Program
         if (missing > 0) r["missing"] = missing;
         if (details.Count > 0) r["details"] = details;
         r["note"] = "text only (whole paragraph rewritten, so run-level formatting inside a restored paragraph is lost); "
+                  + "identity was verified against the snapshot document, slide and shape ids/page keys (page numbers are not assumed); "
                   + "shapes added or removed after the snapshot are not reverted; run diff, then render before saving";
         return r;
     }

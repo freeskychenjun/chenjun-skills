@@ -56,10 +56,12 @@ if (-not $OutDir) { $OutDir = Join-Path $env:TEMP 'woc-excel-regression' }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 
 # Transport: the resident daemon stays on (1 s per command vs 3.5 s for a one-shot helper), but
-# every case starts and ends on a clean runtime - the daemon is stopped and any et.exe/EtHelper
-# this run started is killed after the case. That removes the failure mode seen on 2026-11-04:
-# a daemon answering for an app instance that had already quit, which left a document open in a
-# half-dead instance and made the next case hang on WPS's "two workbooks in one instance" bug.
+# every case starts and ends on a clean runtime - its own daemon is stopped and its own fixture
+# document is explicitly closed. This test never kills WPS/helper processes by name or guessed
+# ownership, so a user's WPS window is never touched. Closing the fixture and stopping the
+# daemon avoids the failure mode seen on 2026-11-04: a daemon answering for an app instance
+# that had already quit, which left a document open in a half-dead instance and made the next
+# case hang on WPS's "two workbooks in one instance" bug.
 $script:Style = @{ Pass = 'Green'; Fail = 'Red'; Skip = 'Yellow'; Head = 'Cyan' }
 
 function Write-Head([string]$text) { Write-Host $text -ForegroundColor $script:Style.Head }
@@ -77,28 +79,6 @@ function Quote-Arg([string]$text) {
 function Get-ProcCount([string]$name) {
     $lines = & tasklist /FI ("IMAGENAME eq " + $name) /NH 2>$null
     return @($lines | Select-String -SimpleMatch $name).Count
-}
-
-# Kill only the automation processes THIS run started (start time after $StartedAt): a hung WPS
-# instance or helper is reset between cases so one wedged case cannot poison the next. A process
-# that predates the run belongs to the user or another skill and is never touched.
-function Reset-ExcelRuntime {
-    param([datetime]$StartedAt, [switch]$Quiet)
-    $killed = 0
-    foreach ($name in @('et', 'EtHelper')) {
-        foreach ($one in @(Get-Process $name -ErrorAction SilentlyContinue)) {
-            try {
-                if ($one.StartTime -ge $StartedAt) {
-                    Stop-Process -Id $one.Id -Force -ErrorAction SilentlyContinue
-                    $killed++
-                }
-            } catch { }
-        }
-    }
-    if ($killed -gt 0 -and -not $Quiet) {
-        Write-Host ("    reset: killed " + $killed + " automation process(es) this run started") -ForegroundColor Yellow
-    }
-    return $killed
 }
 
 # One skill call. Returns a hashtable:
@@ -213,10 +193,9 @@ function Invoke-Step {
     $errCode = ''
     if ($synthetic.error) { $errCode = [string]$synthetic.error.code }
     if ($result.TimedOut -or $errCode -eq 'TIMEOUT' -or $errCode -eq 'DRIVER_TIMEOUT') {
-        # Abort the rest of this case and drop the instance it was driving: a WPS that did not
-        # answer within the watchdog is not worth another command.
+        # Abort the rest of this case: a WPS that did not answer within the watchdog is not
+        # worth another command. The finally block closes only this case's own fixture.
         $Ctx.Aborted = $true
-        Reset-ExcelRuntime -StartedAt $script:RunStartedAt | Out-Null
     }
     return $synthetic
 }
@@ -241,10 +220,9 @@ function Open-Doc {
     param($Ctx, [string]$Path, [string]$Step)
     $r = Invoke-Step $Ctx $Step @('open', '-Doc', $Path)
     if ($r.ok -ne $true) {
-        # Everything after a failed open would just fail; drop the case and make sure whatever
-        # half-open document it left behind does not reach the next case.
+        # Everything after a failed open would just fail; drop the case. The finally block
+        # closes this case's own fixture document; no process is killed.
         $Ctx.Aborted = $true
-        Reset-ExcelRuntime -StartedAt $script:RunStartedAt | Out-Null
     }
     return $r
 }
@@ -506,8 +484,7 @@ function Invoke-DecryptInPlace {
 
 # ---------------------------------------------------------------- main
 
-$script:RunStartedAt = Get-Date
-$startedAt = $script:RunStartedAt
+$startedAt = Get-Date
 $wpsBefore = Get-ProcCount 'wps.exe'
 $etBefore = Get-ProcCount 'et.exe'
 
@@ -553,9 +530,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Dim ("  " + ($makeOut -join ' '))
 
-# ---- drive each case on a clean runtime
+# ---- drive each case on a clean runtime (only this skill's daemon and own fixtures)
 Stop-ExcelDaemon $logsDir
-Reset-ExcelRuntime -StartedAt $script:RunStartedAt -Quiet | Out-Null
 foreach ($case in $selected) {
     $caseDir = Join-Path $casesDir $case.Id
     New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
@@ -573,12 +549,11 @@ foreach ($case in $selected) {
         Write-Host ("    driver error: " + $_.Exception.Message) -ForegroundColor Red
         [System.IO.File]::WriteAllText((Join-Path $logsDir ($case.Id + '-driver-error.txt')), ('' + $_), $Utf8)
     } finally {
-        $close = Invoke-Step $ctx 'close' @('close', '-Doc', $ctx.Doc)
-        # Clean slate for the next case: the daemon is stopped (it would otherwise survive for an
-        # app instance that close just quit) and any automation process this run started is
-        # dropped, so a half-dead instance can never hold two documents at once (known WPS hang).
+        $close = Invoke-Step $ctx 'close' @('close', '-Doc', $ctx.Doc, '-Discard')
+        # Clean slate for the next case: stop this skill's daemon (it would otherwise survive
+        # for an app instance that close just quit) and close only this case's fixture. Never
+        # kill WPS/helper processes by name or start time; a user instance stays untouched.
         Stop-ExcelDaemon $logsDir
-        Reset-ExcelRuntime -StartedAt $script:RunStartedAt -Quiet | Out-Null
         $caseWatch.Stop()
         Write-Dim ("    case time: {0:N1} s" -f $caseWatch.Elapsed.TotalSeconds)
     }
@@ -643,18 +618,9 @@ if (Test-Path -LiteralPath $summaryPath) {
     try { $summary = [System.IO.File]::ReadAllText($summaryPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { }
 }
 # Stop the resident helper this run may have started, so no headless WPS instance is left behind.
+# Leftover WPS/helper processes are never killed: they may belong to the user or another run.
 Stop-ExcelDaemon $logsDir
 Start-Sleep -Seconds 2
-# A case that died before its close leaves an automation instance behind; an instance is this
-# run's only when its et.exe started after this run began (a WPS window the user or another
-# skill owns predates it), so that is the entire kill list. wps.exe is never touched.
-$leaked = @()
-try { $leaked = @(Get-Process et -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $startedAt }) } catch { $leaked = @() }
-foreach ($one in $leaked) { try { Stop-Process -Id $one.Id -Force -ErrorAction SilentlyContinue } catch { } }
-if ($leaked.Count -gt 0) {
-    Write-Host ("cleaned up " + $leaked.Count + " leftover et.exe automation instance(s) started by this run") -ForegroundColor Yellow
-    Start-Sleep -Milliseconds 800
-}
 $wpsAfter = Get-ProcCount 'wps.exe'
 $etAfter = Get-ProcCount 'et.exe'
 
@@ -668,7 +634,7 @@ if ($summary) {
     Write-Host "SUMMARY  missing - check_data.py did not write summary.json" -ForegroundColor Red
 }
 Write-Host ("ELAPSED  {0:N1} s" -f $elapsed.TotalSeconds) -ForegroundColor Cyan
-Write-Host ("PROCESSES et.exe {0} -> {1} (ours are cleaned up), wps.exe {2} -> {3} (untouched)" -f $etBefore, $etAfter, $wpsBefore, $wpsAfter) -ForegroundColor DarkGray
+Write-Host ("PROCESSES et.exe {0} -> {1}, wps.exe {2} -> {3} (informational; no process was killed)" -f $etBefore, $etAfter, $wpsBefore, $wpsAfter) -ForegroundColor DarkGray
 Write-Head "=================================================================="
 
 if (-not $summary -or $summary.fail -gt 0 -or $checkExit -ne 0) { exit 1 }

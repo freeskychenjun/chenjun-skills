@@ -3,8 +3,11 @@
 # Two layers, because half of this repo is COM automation and the other half is not:
 #
 #   fast   no WPS, no Office, no network.  Pure-Python fixture builders and oracles, the
-#          static docx assertions, the tasks*.ps1 self-tests (pure logic) and the encoding
-#          gate.  This is the layer that runs in CI on a clean windows-latest clone.
+#          static docx assertions, the tasks*.ps1 self-tests (pure logic), the encoding
+#          gate, offline C# helper compile checks, docs/publish link checks, documented
+#          example parameter checks (static + mock request capture) and the offline
+#          transport and PPT snapshot identity checks.  This is the
+#          layer that runs in CI on a clean windows-latest clone.
 #   wps    the end-to-end drivers (tests\**\run_*.ps1 and the multi-task check_tasks.ps1).
 #          They start WPS/Writer/ET/WPP through the skill wrapper, so they need WPS Office
 #          12.1 installed, no other office document open, and 10+ minutes for the full set.
@@ -149,6 +152,51 @@ $fastTests = New-Object System.Collections.ArrayList
             return @{ Status = 'PASS'; Detail = ($files.Count.ToString() + ' .ps1 parsed') }
         }))
 
+[void]$fastTests.Add((New-FastTest 'helper-compile' {
+            # Compile word/excel/ppt helpers with the same csc flags the wrappers use.  Compile
+            # only: the exe is written to %TEMP% and removed, never started, no COM/WPS access.
+            $script = Join-Path $Tests 'check_helper_compile.ps1'
+            if (-not (Test-Path -LiteralPath $script)) { return @{ Status = 'FAIL'; Detail = 'missing tests\check_helper_compile.ps1' } }
+            $r = Invoke-Ps1 $script
+            if ($r.Code -ne 0) { return @{ Status = 'FAIL'; Detail = ('exit ' + $r.Code); Output = $r.Output } }
+            return @{ Status = 'PASS'; Detail = (Get-Tail $r.Output 1) }
+        }))
+
+[void]$fastTests.Add((New-FastTest 'docs-links' {
+            # Shipped markdown relative links + publish.ps1 $includes (including new reference
+            # pages); catches split docs that were not added to the publish manifest.
+            $script = Join-Path $Tests 'check_docs_links.py'
+            if (-not (Test-Path -LiteralPath $script)) { return @{ Status = 'FAIL'; Detail = 'missing tests\check_docs_links.py' } }
+            $r = Invoke-Python @($script)
+            if ($r.Code -ne 0) { return @{ Status = 'FAIL'; Detail = ('exit ' + $r.Code); Output = $r.Output } }
+            return @{ Status = 'PASS'; Detail = (Get-Tail $r.Output 1) }
+        }))
+
+[void]$fastTests.Add((New-FastTest 'docs-params' {
+            # Layer 1: documented commands/parameters must exist in the wrapper param blocks.
+            # Layer 2: representative examples are run against a mock transport in %TEMP% and
+            # the captured request JSON fields are checked (no helper is started).
+            $script = Join-Path $Tests 'check_example_params.ps1'
+            if (-not (Test-Path -LiteralPath $script)) { return @{ Status = 'FAIL'; Detail = 'missing tests\check_example_params.ps1' } }
+            $r = Invoke-Ps1 $script
+            if ($r.Code -ne 0) { return @{ Status = 'FAIL'; Detail = ('exit ' + $r.Code); Output = $r.Output } }
+            return @{ Status = 'PASS'; Detail = (Get-Tail $r.Output 1) }
+        }))
+
+[void]$fastTests.Add((New-FastTest 'ppt-identity' {
+            $r = Invoke-Ps1 (Join-Path $Tests 'ppt\check_safety_offline.ps1')
+            if ($r.Code -ne 0) { return @{ Status = 'FAIL'; Detail = 'PPT identity checks failed'; Output = $r.Output } }
+            return @{ Status = 'PASS'; Detail = (Get-Tail $r.Output 1) }
+        }))
+
+[void]$fastTests.Add((New-FastTest 'transport' {
+            $script = Join-Path $Tests 'check_transport.ps1'
+            if (-not (Test-Path -LiteralPath $script)) { return @{ Status = 'FAIL'; Detail = 'missing tests\check_transport.ps1' } }
+            $r = Invoke-Ps1 $script
+            if ($r.Code -ne 0) { return @{ Status = 'FAIL'; Detail = ('exit ' + $r.Code); Output = $r.Output } }
+            return @{ Status = 'PASS'; Detail = (Get-Tail $r.Output 1) }
+        }))
+
 [void]$fastTests.Add((New-FastTest 'word-normalize-static' {
             # Makes the fixture itself (self-contained, no external corpus) and then runs the
             # static assertions: 14 tables / 4 captions in row 1 / 2 without tblBorders / 0 rev / 0 comments.
@@ -257,12 +305,15 @@ $fastTests.Add((New-FastTest 'tasks-session-selftest' {
 
 [void]$fastTests.Add((New-FastTest 'publish-whatif' {
             # publish.ps1 deletes stale files in the deploy target, so it grew a -WhatIf dry run.
-            # It is a smoke test only: resolve + validate + list, touch nothing.
+            # It is a smoke test only: resolve + validate + list, touch nothing.  Use a target under
+            # tests\out-fast (ending in skills\wps-office-cooperate) so fast never inspects the
+            # user's real installation directory.
             $publish = Join-Path $Root 'publish.ps1'
             if (-not (Test-Path -LiteralPath $publish)) { return @{ Status = 'SKIP'; Detail = 'publish.ps1 not present' } }
             $source = [System.IO.File]::ReadAllText($publish)
             if ($source -notmatch 'WhatIf') { return @{ Status = 'SKIP'; Detail = 'publish.ps1 has no -WhatIf yet' } }
-            $run = Invoke-Ps1 $publish @('-WhatIf')
+            $target = Join-Path $OutRoot 'skills\wps-office-cooperate'
+            $run = Invoke-Ps1 $publish @('-WhatIf', '-Target', $target)
             if ($run.Code -ne 0) { return @{ Status = 'FAIL'; Detail = 'publish.ps1 -WhatIf failed'; Output = $run.Output } }
             if ($run.Output -notmatch 'publish:') { return @{ Status = 'FAIL'; Detail = 'publish -WhatIf printed no plan'; Output = $run.Output } }
             return @{ Status = 'PASS'; Detail = (Get-Tail $run.Output 1) }

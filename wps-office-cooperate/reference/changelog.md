@@ -1,6 +1,8 @@
 # 版本历史（changelog）
 
-> **本文件是唯一的版本历史出处**（v1.34 起口径）：`SKILL.md` frontmatter 的 `version`、正文「当前版本」小节、本文件首条、`README.md` 的能力清单、commit message 是发版时需要同步的五处，checklist 见 `docs/release-checklist.md`。其余文档（quirks / acceptance / workflows）只记行为与实测，**不再各留一份全量版本记录**。
+> **阅读提示（2026-12 文档修订）**：本文件保留历史版本记录与当时的实测行为；**当前调用口径以 [SKILL.md](../SKILL.md) 与 [word.md](word.md) / [excel.md](excel.md) / [ppt.md](ppt.md) 为准**。历史条目中出现的旧行为不再作为调用示例，例如：Word 被用户关闭后旧版曾静默重开，现统一返回 `DOC_CLOSED`；`finish` 现需 `-Doc` 并保持打开；`close` 的未保存关闭仅用明确 `-Save` 或 `-Discard`；PPT 仅 `open -Create` 新建；写批次用 `batch -StopOnError`；透明加密只在已确认环境/明确返回时说明，不默认推断；本文件当前基线仍为 v1.47，未宣称新版本已发布。
+>
+> **本文件是唯一的版本历史出处**（v1.34 起口径）：`SKILL.md` frontmatter 的 `version`、正文版本说明、本文件首条、`README.md` 的能力清单、commit message 是发版时需要同步的五处，checklist 见仓库内 `docs/release-checklist.md`（开发文档，不随包分发）。其余文档（quirks / acceptance / workflows）只记行为与实测，**不再各留一份全量版本记录**。
 >
 > 自 v1.29（2026-11-02）从 `SKILL.md` 拆出：原主文档前 74 行版本记录约 1.97 万字符，占整份 skill 的 25.5%，每次加载都白付一次上下文。查「某版改了什么 / 为什么这么设计」看这里；主文档只留当前版本的要点。
 

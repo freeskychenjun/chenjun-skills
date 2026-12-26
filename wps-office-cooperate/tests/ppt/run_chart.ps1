@@ -87,25 +87,16 @@ function Decrypt-IfNeeded {
     Write-Host ("    decrypt {0}: {1}" -f (Split-Path -Leaf $Path), $(if ($bytes[0] -eq 0x17) { 'FAILED' } else { 'ok' }))
 }
 
-function Stop-StrayWpp {
-    for ($i = 0; $i -lt 10; $i++) {
-        $stray = @(Get-Process wpp -ErrorAction SilentlyContinue | Where-Object { -not $_.MainWindowTitle })
-        if ($stray.Count -eq 0) { return }
-        $stray | ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
-        Start-Sleep -Milliseconds 400
-    }
-}
-
 if (-not $SkipRun) {
-    Invoke-Skill -Folder $OutDir -Step 'quit' -PptArgs @('quit') | Out-Null
-    Start-Sleep -Milliseconds 700
-    Stop-StrayWpp
+    $deck = Join-Path $OutDir 'chart-deck.pptx'
+    if (Test-Path -LiteralPath $deck) {
+        Invoke-Skill -Folder $OutDir -Step 'stale-close' -PptArgs @('close', '-Doc', $deck, '-Discard') | Out-Null
+    }
     if (Test-Path -LiteralPath $OutDir) { try { Remove-Item -Recurse -Force -LiteralPath $OutDir } catch { } }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     & $PythonExe (Join-Path $Root 'make_chart_deck.py') --out $OutDir | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'make_chart_deck.py failed' }
 
-    $deck = Join-Path $OutDir 'chart-deck.pptx'
     # -Show is mandatory for charts
     Invoke-Skill -Folder $OutDir -Step 'open' -PptArgs @('open', '-Doc', $deck, '-Show') | Out-Null
 
@@ -116,8 +107,6 @@ if (-not $SkipRun) {
     Invoke-Skill -Folder $OutDir -Step 'chart-list' -PptArgs @('chart', '-Doc', $deck, '-Action', 'list') | Out-Null
     Invoke-Skill -Folder $OutDir -Step 'save' -PptArgs @('save', '-Doc', $deck) | Out-Null
     Invoke-Skill -Folder $OutDir -Step 'close' -PptArgs @('close', '-Doc', $deck, '-Save') | Out-Null
-    Invoke-Skill -Folder $OutDir -Step 'quit2' -PptArgs @('quit') | Out-Null
-    Stop-StrayWpp
 
     Copy-Item -LiteralPath $deck -Destination (Join-Path $OutDir 'deck.plain.pptx') -Force
     Decrypt-IfNeeded -Path (Join-Path $OutDir 'deck.plain.pptx')

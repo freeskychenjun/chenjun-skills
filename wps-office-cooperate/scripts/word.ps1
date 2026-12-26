@@ -21,6 +21,8 @@ param(
     [string]$Items,
     # batch mode: path to a JSON file with an "ops" array of request objects
     [string]$Ops,
+    # batch mode: stop after the first failure and mark the remaining ops skipped
+    [switch]$StopOnError,
     [int]$Para = 0,
     [int]$To = 0,
     [string]$Expect,
@@ -141,6 +143,7 @@ param(
     [string]$As,
     [switch]$Show,
     [switch]$Save,
+    [switch]$Discard,
     [switch]$ReadOnly,
     # resident tray indicator (opt-in)
     [switch]$Tray,
@@ -167,7 +170,7 @@ $exePath = Initialize-WocHelper -App 'word' -ScriptRoot $PSScriptRoot -ExeName '
 # ---------------------------------------------------------------- batch (v1.19)
 # One process start for N requests: see Invoke-WocBatchCli in woc-app-common.ps1 for the why,
 # the ops-file shape ({"ops":[...]}) and the ok/failed envelope rule.
-if ($Command -eq 'batch') { Invoke-WocBatchCli -Ops $Ops -ExePath $exePath }
+if ($Command -eq 'batch') { Invoke-WocBatchCli -Ops $Ops -ExePath $exePath -StopOnError:$StopOnError -TimeoutSec $TimeoutSec }
 
 $request = @{}
 $request['cmd'] = $Command
@@ -563,7 +566,9 @@ switch ($commandKey) {
         Invoke-WocServe -Action $Action -ExePath $exePath
     }
     'close' {
+        if ($Save -and $Discard) { Write-Error-Json 'BAD_ARGS' 'close accepts either -Save or -Discard, not both' }
         Add-WocCloseFields -Request $request -Doc $Doc -Save:$Save
+        if ($Discard) { $request['discard'] = $true }
     }
 }
 

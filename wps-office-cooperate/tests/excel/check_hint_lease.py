@@ -90,7 +90,7 @@ def main():
     try:
         shutil.copyfile(src, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(src, COPY)
     # Fresh daemon so the small lease actually applies (an earlier session may hold one alive).
     run("serve", "-Action", "reset")
@@ -136,7 +136,7 @@ def main():
     run("finish", "-Doc", str(COPY), "-Quiet")
     ok &= check("finish dropped the intent entry", not intent_has(COPY.name), STATE)
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

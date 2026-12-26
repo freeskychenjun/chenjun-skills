@@ -78,7 +78,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
 
     ok = True
@@ -127,7 +127,7 @@ def main():
     print("== P5 a save we DO control strips the badge ==")
     run("hint", "-Doc", str(COPY), "-SlideMark", "-Quiet")
     run("save", "-Doc", str(COPY))
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     r = run("open", "-Doc", str(COPY), "-NoHint")["result"]
     ok &= check("reopened the saved copy", r.get("slides") == slides, r.get("slides"))
     ok &= check("saved file carries no badge", not read_slide(1).get("takeoverBadge"))
@@ -139,7 +139,7 @@ def main():
     r = run("read", "-Doc", str(COPY), "-From", "1", "-Count", "1")["result"]
     ok &= check("next command reports badgeRepaired", bool(r.get("badgeRepaired")), r.get("badgeRepaired"))
     ok &= check("badge still on screen after the repair", r["items"][0].get("takeoverBadge") is True)
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     run("open", "-Doc", str(COPY), "-NoHint")
     ok &= check("repaired file on disk has no badge", not read_slide(1).get("takeoverBadge"))
     ok &= check("repaired file has no mark shape", not any(sh["name"] == MARK for sh in read_slide(1)["shapes"]))
@@ -150,7 +150,7 @@ def main():
     ok &= check("-Clear reports no badge left", r.get("slideMarked") is False, r.get("slideMarked"))
     ok &= check("deck has no badge after -Clear", not read_slide(1).get("takeoverBadge"))
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

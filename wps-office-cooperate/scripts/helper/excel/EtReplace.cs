@@ -355,6 +355,24 @@ internal static partial class Program
                 + "; put back " + back + " cell(s) of the " + hits.Count + " planned");
         }
         finally { PerfOff(perf); }
+        // Post-write read-back per changed run (bounded by the runs we wrote, never the whole sheet).
+        foreach (JournalEntry je in jentries)
+        {
+            try
+            {
+                dynamic afterRange = b.Ws.Range(je.Address);
+                object rawAfter = afterRange.Formula;
+                if (rawAfter != null)
+                {
+                    je.After = JournalFormula(rawAfter, je.Rows, je.Cols);
+                    je.Completed = true;
+                }
+                else { je.After = null; je.Completed = false; }
+            }
+            catch (Exception) { je.After = null; je.Completed = false; }
+        }
+        bool replaceJournalDone = CompleteBatchJournal(Convert.ToString(snap["path"], CultureInfo.InvariantCulture), jentries);
+        snap["completed"] = replaceJournalDone;
 
         r2["applied"] = ok;
         r2["written"] = written;

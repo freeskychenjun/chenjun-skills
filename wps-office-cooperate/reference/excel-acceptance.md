@@ -1,5 +1,7 @@
 # 验收记录
 
+> **历史记录说明（2026-12 文档修订）**：以下保留当时版本的验收结果，不作为当前调用示例。当前统一口径见 [SKILL.md](../SKILL.md) 与 [excel.md](excel.md)：`finish -Doc <路径>` 保持工作簿打开且不带 `-Cell`；`close` 的未保存关闭仅用明确 `-Save` 或 `-Discard`；用户关闭后返回 `DOC_CLOSED`；写批次用 `batch -StopOnError`；恢复遇到归属不明或人工继续修改按冲突暂停并报告；常规流程不用 `quit`。
+
 ## v0.1（2026-10-24，本机 WPS 12.1.0.29161，无微软 Office）
 
 环境：`KET.Application.9` 注册；helper 单文件 C#5 经 `csc` 编译缓存；全流程经 `et.ps1` 走 UTF-8 JSON 文件往返。

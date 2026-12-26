@@ -107,26 +107,13 @@ function Decrypt-IfNeeded {
     Write-Host ("    decrypt {0}: {1}" -f (Split-Path -Leaf $Path), $(if ($ok) { 'ok' } else { 'FAILED' }))
 }
 
-function Stop-StrayWpp {
-    <# `quit` only quits the instance the helper attached to; a second headless one
-       survives and keeps the fixtures locked.  Only headless instances are killed - a
-       deck the user has open has a window title and is left alone. #>
-    for ($i = 0; $i -lt 10; $i++) {
-        $stray = @(Get-Process wpp -ErrorAction SilentlyContinue | Where-Object { -not $_.MainWindowTitle })
-        if ($stray.Count -eq 0) { return }
-        if ($i -eq 0) { Write-Host ("    stopping {0} headless wpp instance(s)" -f $stray.Count) }
-        $stray | ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
-        Start-Sleep -Milliseconds 400
-    }
-}
-
 if (-not $SkipRun) {
-    Invoke-Skill -Folder $OutDir -Step 'quit' -PptArgs @('quit') | Out-Null
-    Start-Sleep -Milliseconds 700
-    Stop-StrayWpp
+    $deck = Join-Path $OutDir 'deliver-deck.pptx'
+    if (Test-Path -LiteralPath $deck) {
+        Invoke-Skill -Folder $OutDir -Step 'stale-close' -PptArgs @('close', '-Doc', $deck, '-Discard') | Out-Null
+    }
     if (Test-Path -LiteralPath $OutDir) { try { Remove-Item -Recurse -Force -LiteralPath $OutDir } catch { } }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-    $deck = Join-Path $OutDir 'deliver-deck.pptx'
     & $PythonExe (Join-Path $Root 'make_deliver_deck.py') --out $OutDir | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'make_deliver_deck.py failed' }
 
@@ -164,7 +151,6 @@ if (-not $SkipRun) {
     Copy-Item -LiteralPath $deck -Destination (Join-Path $OutDir 'deck.plain.pptx') -Force
     Decrypt-IfNeeded -Path (Join-Path $OutDir 'out.plain.pdf')
     Decrypt-IfNeeded -Path (Join-Path $OutDir 'deck.plain.pptx')
-    Invoke-Skill -Folder $OutDir -Step 'quit2' -PptArgs @('quit') | Out-Null
 }
 
 Write-Host ''

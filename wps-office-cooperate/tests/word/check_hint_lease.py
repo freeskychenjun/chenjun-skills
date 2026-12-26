@@ -86,7 +86,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
     # Fresh daemon so the small lease actually applies (an earlier session may hold one alive).
     run("serve", "-Action", "reset")
@@ -136,7 +136,7 @@ def main():
     r = run("hint", "-Doc", str(COPY), "-Clear", "-Quiet")["result"]
     ok &= check("clear reports the plain caption", r.get("caption") == COPY.name, r.get("caption"))
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

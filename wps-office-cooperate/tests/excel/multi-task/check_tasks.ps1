@@ -109,14 +109,14 @@ try {
     Check ([bool]$diff.ok -and (@($diff.result.changes).Count -ge 4)) 'diff confirms the planned cells changed'
     Check ($null -ne $diff.result.totalChanges -and [int]$diff.result.totalChanges -ge 4) 'diff totalChanges >= 4'
 
-    $null = Run 'scripts\excel.ps1' @('close', '-Doc', $doc)
+    $null = Run 'scripts\excel.ps1' @('close', '-Doc', $doc, '-Discard')
 }
 catch {
     [void]$fails.Add('exception: ' + $_.Exception.Message)
     Write-Output ('FAIL exception: ' + $_.Exception.Message)
 }
 finally {
-    try { $null = Run 'scripts\excel.ps1' @('quit') } catch { }
+    try { if ($doc) { $null = Run 'scripts\excel.ps1' @('close', '-Doc', $doc, '-Discard') } } catch { }
     try { Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue } catch { }
 }
 

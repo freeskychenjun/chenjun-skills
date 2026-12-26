@@ -110,16 +110,6 @@ def scrub(v):
     return v
 
 
-def kill_strays():
-    subprocess.run(['powershell', '-NoProfile', '-Command',
-                    "Get-Process WpsHelper,EtHelper,WppHelper -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;"
-                    "Get-CimInstance Win32_Process -Filter \"Name='wps.exe' or Name='et.exe' or Name='wpp.exe'\" |"
-                    " Where-Object { $_.CommandLine -match 'Automation' } |"
-                    " ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
-                   capture_output=True, text=True)
-    time.sleep(1.0)
-
-
 def run_app(app, ps, doc, sequence):
     print('\n=== %s ===' % app)
     run(ps, ['serve', '-Action', 'stop'])
@@ -159,7 +149,8 @@ def run_app(app, ps, doc, sequence):
     print('    timings one-shot: %s' % t_one)
     print('    timings daemon  : %s' % t_daemon)
 
-    close, _ = run(ps, ['close', '-Doc', doc])
+    close_args = ['close', '-Doc', doc] + (['-Discard'] if app in ('word', 'excel') else [])
+    close, _ = run(ps, close_args)
     check('%s close works through the daemon' % app, close is not None and close.get('ok'))
     cres = (close or {}).get('result') or {}
     left = 0
@@ -185,12 +176,13 @@ def run_app(app, ps, doc, sequence):
     check('%s D5 fallback open works' % app, res is not None and res.get('ok'))
     res2, _ = run(ps, ['status'], {'WOC_NO_DAEMON': '1'})
     check('%s D5 fallback status works' % app, res2 is not None and res2.get('ok'))
-    run(ps, ['close', '-Doc', doc])
+    run(ps, close_args)
 
 
 def main():
     only = [a for a in sys.argv[1:] if not a.startswith('-')]
-    kill_strays()
+    # Only this test's fixtures are closed via the explicit doc paths and its own daemon is
+    # stopped through `serve -Action stop`; never kill processes by name or guess ownership.
     work = Path(tempfile.mkdtemp(prefix='woc-daemon-'))
     try:
         xlsx, pptx = make_fixtures(work)

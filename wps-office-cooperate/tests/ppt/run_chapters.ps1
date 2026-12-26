@@ -87,19 +87,13 @@ function Decrypt-IfNeeded {
     Write-Host ("    decrypt {0}: {1}" -f (Split-Path -Leaf $Path), $(if ($bytes[0] -eq 0x17) { 'FAILED' } else { 'ok' }))
 }
 
-function Stop-StrayWpp {
-    for ($i = 0; $i -lt 10; $i++) {
-        $stray = @(Get-Process wpp -ErrorAction SilentlyContinue | Where-Object { -not $_.MainWindowTitle })
-        if ($stray.Count -eq 0) { return }
-        $stray | ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
-        Start-Sleep -Milliseconds 400
-    }
-}
-
 if (-not $SkipRun) {
-    Invoke-Skill -Folder $OutDir -Step 'quit' -PptArgs @('quit') | Out-Null
-    Start-Sleep -Milliseconds 700
-    Stop-StrayWpp
+    # Close only leftovers of this driver's own fixtures; never quit or kill a user instance.
+    foreach ($stale in @((Join-Path $OutDir 'split-deck.pptx'), (Join-Path $OutDir 'host.pptx'))) {
+        if (Test-Path -LiteralPath $stale) {
+            Invoke-Skill -Folder $OutDir -Step 'stale-close' -PptArgs @('close', '-Doc', $stale, '-Discard') | Out-Null
+        }
+    }
     if (Test-Path -LiteralPath $OutDir) { try { Remove-Item -Recurse -Force -LiteralPath $OutDir } catch { } }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     & $PythonExe (Join-Path $Root 'make_chapters_deck.py') --out $OutDir | Out-Null
@@ -118,7 +112,7 @@ if (-not $SkipRun) {
 
     # ---- merge: three county decks into one
     $host2 = Join-Path $OutDir 'host.pptx'
-    Invoke-Skill -Folder $OutDir -Step 'host-open' -PptArgs @('open', '-Doc', $host2) | Out-Null
+    Invoke-Skill -Folder $OutDir -Step 'host-open' -PptArgs @('open', '-Doc', $host2, '-Create') | Out-Null
     Invoke-Skill -Folder $OutDir -Step 'host-theme' -PptArgs @('slide', '-Doc', $host2, '-Action', 'add', '-Preset', 'title', '-Title', 'Merged') | Out-Null
     $sourcesFile = Join-Path $OutDir 'sources.json'
     $a = Join-Path $OutDir 'county-a.pptx'
@@ -135,8 +129,7 @@ if (-not $SkipRun) {
     $deck2 = Join-Path $OutDir 'split-deck.pptx'
     Invoke-Skill -Folder $OutDir -Step 'merge-after' -PptArgs @('merge', '-Doc', $deck2, '-Sources', $a, '-After', '1', '-DryRun') | Out-Null
 
-    Invoke-Skill -Folder $OutDir -Step 'quit2' -PptArgs @('quit') | Out-Null
-    Stop-StrayWpp
+    Invoke-Skill -Folder $OutDir -Step 'cleanup-close' -PptArgs @('close', '-Doc', $deck2, '-Discard') | Out-Null
 
     # readable copies for python (parts are written by WPS, hence encrypted here).
     # Materialise the list first: copying into the same folder while enumerating it makes

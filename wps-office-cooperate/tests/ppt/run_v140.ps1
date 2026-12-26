@@ -116,7 +116,7 @@ if (-not $SkipRun) {
     # Close a deck left open by an interrupted earlier run (best effort only).
     foreach ($stale in @($DeckA, $DeckB, $DeckC)) {
         if (Test-Path -LiteralPath $stale) {
-            Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $stale, '-Save') | Out-Null
+            Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $stale, '-Discard') | Out-Null
         }
     }
 

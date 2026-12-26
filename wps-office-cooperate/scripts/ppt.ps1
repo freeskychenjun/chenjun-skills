@@ -20,6 +20,8 @@ param(
     [string]$Items,
     # batch mode: path to a JSON file with an "ops" array of request objects
     [string]$Ops,
+    # batch mode: stop after the first failure and mark the remaining ops skipped
+    [switch]$StopOnError,
     [string]$Data,
     [int]$Slide = 0,
     [string]$Shape,
@@ -153,7 +155,9 @@ param(
     [string]$As,
     [switch]$Show,
     [switch]$ReadOnly,
+    [switch]$Create,
     [switch]$Save,
+    [switch]$Discard,
     # takeover hint (see hint command)
     [string]$HintTag,
     [string]$Bar,
@@ -185,7 +189,7 @@ $exePath = Initialize-WocHelper -App 'ppt' -ScriptRoot $PSScriptRoot -ExeName 'W
 # ---------------------------------------------------------------- batch (v1.19)
 # One process start for N requests: see Invoke-WocBatchCli in woc-app-common.ps1 for the why,
 # the ops-file shape ({"ops":[...]}) and the ok/failed envelope rule.
-if ($Command -eq 'batch') { Invoke-WocBatchCli -Ops $Ops -ExePath $exePath }
+if ($Command -eq 'batch') { Invoke-WocBatchCli -Ops $Ops -ExePath $exePath -StopOnError:$StopOnError -TimeoutSec $TimeoutSec }
 
 $request = @{}
 $request['cmd'] = $Command
@@ -210,6 +214,8 @@ function Read-Items-Doc([string]$path) {
 switch ($Command) {
     'open' {
         Add-WocOpenFields -Request $request -Bound $PSBoundParameters -Doc $Doc -ReadOnly:$ReadOnly -NoHint:$NoHint
+        if ($Create) { $request['create'] = $true }
+        if ($ReadOnly -and $Create) { Write-Error-Json 'BAD_ARGS' 'open -Create cannot be combined with -ReadOnly' }
     }
     'read' {
         if (-not $Doc) { Write-Error-Json 'BAD_ARGS' 'read needs -Doc' }
@@ -575,6 +581,8 @@ switch ($Command) {
     }
     'close' {
         Add-WocCloseFields -Request $request -Doc $Doc -Save:$Save
+        if ($Discard) { $request['discard'] = $true }
+        if ($Save -and $Discard) { Write-Error-Json 'BAD_ARGS' 'close accepts either -Save or -Discard, not both' }
     }
     'hint' {
         # Shared body (woc-app-common.ps1); ppt adds the opt-in on-slide badge.

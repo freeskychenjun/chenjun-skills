@@ -114,7 +114,7 @@ $runFailed = $false
 if (-not $SkipRun) {
     # Close a deck left open by an interrupted earlier run (best effort only).
     if (Test-Path -LiteralPath $DeckA) {
-        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $DeckA, '-Save') | Out-Null
+        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $DeckA, '-Discard') | Out-Null
     }
 
     if (Test-Path -LiteralPath $OutDir) {

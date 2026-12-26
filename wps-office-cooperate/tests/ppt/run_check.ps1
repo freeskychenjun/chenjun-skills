@@ -78,13 +78,14 @@ function Get-OpenPresentation([string]$DeckPath) {
 }
 
 if (-not $SkipRun) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt quit | Out-Null
-    Start-Sleep -Milliseconds 700
+    $deck = Join-Path $OutDir 'check-deck.pptx'
+    if (Test-Path -LiteralPath $deck) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt close -Doc $deck -Discard | Out-Null
+    }
     if (Test-Path -LiteralPath $OutDir) {
         try { Remove-Item -Recurse -Force -LiteralPath $OutDir } catch { }
     }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-    $deck = Join-Path $OutDir 'check-deck.pptx'
     & $PythonExe (Join-Path $Root 'make_check_deck.py') --out $OutDir | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'make_check_deck.py failed' }
 
@@ -117,8 +118,7 @@ if (-not $SkipRun) {
     [System.IO.File]::WriteAllText((Join-Path $folder 'gate.json'), ('{"exitCode":' + $gate + '}'), $Utf8)
     Write-Host ("    exit-code gate  {0}" -f $gate)
 
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt close -Doc $deck | Out-Null
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt quit | Out-Null
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt close -Doc $deck -Discard | Out-Null
 }
 
 Write-Host ''

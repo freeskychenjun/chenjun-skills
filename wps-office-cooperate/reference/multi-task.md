@@ -110,7 +110,8 @@
 ```
 
 - 输出每章 `items-<id>.json`（已按 para 降序）、`comments.json`、`apply-order.json`（章节倒序）、
-  以及 `-BatchOps` 时的 `batch-ops.json`（可直接 `word.ps1 batch -Ops`，**一次进程启动跑完提交**）。
+  以及 `-BatchOps` 时的 `batch-ops.json`（可直接 `woc.ps1 word batch -Ops work\batch-ops.json -StopOnError`，**一次进程启动跑完提交**）。
+- 写批次必须加 `-StopOnError`：首个失败后保留已成功项、其余 `skipped`、顶层 `ok:false`、退出码 2；逐项核对 `ops[].ok`/`failedCount` 并回读。通用 `batch` 不保证整批回滚；不要把 `save`/`close`/`quit` 放进编辑批次，写入失败/超时/断连后停止后续写入，不盲目重发。
 - `-Doc` 建议给**绝对路径**（batch 模式下相对路径会按 helper 的工作目录解析）。
 
 ### selftest —— 结构自检
@@ -127,8 +128,8 @@
 
 1. 一次 read 全稿 → `split` 成 3 片 → 3 个子代理并行产出 task 文件。
 2. `merge` → 每章一个 `items-<章>.json`。
-3. 按 `apply-order`（**从后往前**）逐章 `revise`；或 `batch` 一次跑完。
-4. `diff` / `render` 抽查，汇报，**等用户确认再 save**。
+3. 按 `apply-order`（**从后往前**）逐章 `revise`；或 `batch -StopOnError` 一次跑完，并逐项检查结果。
+4. `diff` / `render` 抽查，汇报，**等用户确认再 save**；默认 `finish -Doc <路径>` 保持打开。
 
 ### B. 同一章多个任务（润色 + 单位 + 查证 + 表格 + 批注）
 
@@ -184,4 +185,5 @@
 - [ ] `revisions` 数量与 `applied` 匹配（`set_text` ≈ 2×）
 - [ ] `unit` 的 `skippedSamples` 已检查
 - [ ] 未 `save`，等用户确认
+- [ ] 完成后用 `finish -Doc <路径>` 留窗（不保存不关闭），或按用户明确要求处理关闭
 - [ ] 汇报里给出局部/全局两栏与待裁决项

@@ -2003,7 +2003,14 @@ internal static partial class Program
         public string Address;
         public int Rows = 1;
         public int Cols = 1;
-        public object Formula;   // scalar for one cell, a list of row lists for a block, null when the capture failed
+        public object Formula;   // what Range.Formula returned BEFORE the write (scalar or row list)
+        public object After;     // what Range.Formula returned AFTER the write / read-back
+        public bool Completed;   // true only after the write succeeded AND the read-back was captured
+    }
+
+    private static string JournalWorkbookPath(dynamic wb)
+    {
+        return FullPathOf(Convert.ToString(TryGet(() => (object)wb.FullName, ""), CultureInfo.InvariantCulture));
     }
 
     /// <summary>Store what the ranges of this batch hold right now as a numbered batch journal.
@@ -2011,7 +2018,9 @@ internal static partial class Program
     /// whole-sheet dump (14.9 MB for one 338k-cell sheet, measured 2026-12-14) and a write on a big
     /// sheet no longer pays for a full capture. diff -Since &lt;file&gt; compares exactly these
     /// ranges; restore -Since &lt;file&gt; puts them back and leaves cells added elsewhere alone.
-    /// An explicit `snapshot` is still a whole-sheet capture.</summary>
+    /// An explicit `snapshot` is still a whole-sheet capture.
+    /// v2: records workbook identity and a post-write read-back; an entry is marked completed only
+    /// after both the write and the read-back succeeded.</summary>
     private static Dictionary<string, object> BatchJournal(dynamic wb, string cmd, List<JournalEntry> entries)
     {
         string dir = SnapDirOf(wb);
@@ -2024,6 +2033,7 @@ internal static partial class Program
         HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<object> list = new List<object>();
         long cells = 0;
+        bool allCompleted = entries.Count > 0;
         foreach (JournalEntry e in entries)
         {
             if (!string.IsNullOrEmpty(e.Sheet) && !seen.Contains(e.Sheet)) { seen.Add(e.Sheet); sheets.Add(e.Sheet); }
@@ -2033,18 +2043,31 @@ internal static partial class Program
             one["rows"] = (long)e.Rows;
             one["cols"] = (long)e.Cols;
             one["formula"] = e.Formula;
+            bool done = e.Completed && e.After != null;
+            one["completed"] = done;
+            if (done) one["after"] = e.After;
+            if (!done) allCompleted = false;
             list.Add(one);
             cells += (long)e.Rows * e.Cols;
         }
+        string bookPath = JournalWorkbookPath(wb);
+        Dictionary<string, object> wbInfo = new Dictionary<string, object>();
+        wbInfo["path"] = bookPath;
+        wbInfo["key"] = DocKey(bookPath);
         Dictionary<string, object> cap = new Dictionary<string, object>();
         cap["format"] = "journal";
+        cap["version"] = (long)2;
         cap["taken"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        cap["completed"] = allCompleted;
+        cap["workbook"] = wbInfo;
         Dictionary<string, object> meta = new Dictionary<string, object>();
         meta["cmd"] = cmd;
         meta["seq"] = (long)seq;
         meta["sheets"] = sheets;
         meta["ranges"] = (long)entries.Count;
         meta["cells"] = cells;
+        meta["version"] = (long)2;
+        meta["completed"] = allCompleted;
         cap["meta"] = meta;
         cap["entries"] = list;
         string path = Path.Combine(dir, "batch" + seq + ".json");
@@ -2055,7 +2078,43 @@ internal static partial class Program
         r["cells"] = cells;
         r["ranges"] = (long)entries.Count;
         r["format"] = "journal";
+        r["version"] = (long)2;
+        r["completed"] = allCompleted;
         return r;
+    }
+
+    /// <summary>After the batch wrote and read back its ranges, stamp every entry with the
+    /// read-back value and mark the journal completed. A failed read-back leaves the entry
+    /// incomplete (restore then previews only instead of trusting missing evidence).</summary>
+    private static bool CompleteBatchJournal(string path, List<JournalEntry> entries)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            Dictionary<string, object> cap = Json.Parse(File.ReadAllText(path, Encoding.UTF8)) as Dictionary<string, object>;
+            if (cap == null) return false;
+            List<object> list = cap.ContainsKey("entries") ? cap["entries"] as List<object> : null;
+            if (list == null) return false;
+            bool all = entries.Count > 0 && list.Count == entries.Count;
+            for (int i = 0; i < list.Count && i < entries.Count; i++)
+            {
+                Dictionary<string, object> one = list[i] as Dictionary<string, object>;
+                if (one == null) { all = false; continue; }
+                JournalEntry e = entries[i];
+                bool done = e.Completed && e.After != null;
+                one["completed"] = done;
+                if (done) one["after"] = e.After;
+                else { if (one.ContainsKey("after")) one.Remove("after"); all = false; }
+            }
+            if (list.Count != entries.Count) all = false;
+            Dictionary<string, object> meta = cap.ContainsKey("meta") ? cap["meta"] as Dictionary<string, object> : null;
+            if (meta != null) meta["completed"] = all;
+            cap["completed"] = all;
+            cap["completedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            File.WriteAllText(path, Json.Write(cap), new UTF8Encoding(false));
+            return all;
+        }
+        catch (Exception) { return false; }
     }
 
     /// <summary>What Range.Formula returned, as something Json.Write can store: a scalar for one
@@ -2211,6 +2270,25 @@ internal static partial class Program
                 if (t.IsFormula) one["formula"] = (string)t.NewValue;
                 applied.Add(one);
             }
+            // Post-write read-back: one bulk Range.Formula read per target range records what the
+            // write actually left behind, so restore can tell our value from a later human edit.
+            for (int k = 0; k < targets.Count && k < jentries.Count; k++)
+            {
+                WriteTarget t = targets[k];
+                JournalEntry je = jentries[k];
+                try
+                {
+                    int rr = (int)t.Range.Rows.Count, cc = (int)t.Range.Columns.Count;
+                    object rawAfter = t.Range.Formula;
+                    if (rawAfter != null)
+                    {
+                        je.After = JournalFormula(rawAfter, rr, cc);
+                        je.Completed = true;
+                    }
+                    else { je.After = null; je.Completed = false; }
+                }
+                catch (Exception) { je.After = null; je.Completed = false; }
+            }
         }
         catch (Exception e)
         {
@@ -2226,6 +2304,8 @@ internal static partial class Program
             throw new Fail("COM_ERROR", "write stopped after " + written + " cell(s): " + Clean(e.Message) + "; rolled back " + rolledBack + " cell(s) by restoring captured formulas");
         }
         finally { PerfOff(perf); }
+        bool journalDone = CompleteBatchJournal(Convert.ToString(batchSnap["path"], CultureInfo.InvariantCulture), jentries);
+        batchSnap["completed"] = journalDone;
 
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["applied"] = applied;
@@ -2293,8 +2373,21 @@ internal static partial class Program
         {
             range.Cells[1, 1].Formula = formula;
             range.FillDown();
+            try
+            {
+                object rawAfter = range.Formula;
+                if (rawAfter != null)
+                {
+                    je.After = JournalFormula(rawAfter, rows, cols);
+                    je.Completed = true;
+                }
+                else { je.After = null; je.Completed = false; }
+            }
+            catch (Exception) { je.After = null; je.Completed = false; }
         }
         finally { PerfOff(perf); }
+        bool fillJournalDone = CompleteBatchJournal(Convert.ToString(batchSnap["path"], CultureInfo.InvariantCulture), new List<JournalEntry> { je });
+        batchSnap["completed"] = fillJournalDone;
 
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["sheet"] = Convert.ToString(TryGet(() => (object)ws.Name, ""), CultureInfo.InvariantCulture);
@@ -3302,7 +3395,9 @@ internal static partial class Program
         public string Address;
         public int Rows = 1, Cols = 1;
         public int Row1 = 1, Col1 = 1;   // top-left cell in sheet coordinates
-        public object[,] Grid;           // 0-based [Rows, Cols]; null when the capture had failed
+        public object[,] Grid;           // BEFORE capture, 0-based [Rows, Cols]; null when capture failed
+        public object[,] AfterGrid;      // AFTER read-back, 0-based [Rows, Cols]; null when missing
+        public bool Completed;           // true only when the journal says read-back completed
     }
 
     private static int JournalInt(object v, int fallback)
@@ -3377,9 +3472,35 @@ internal static partial class Program
             int r1, c1, r2, c2;
             if (ParseA1Range(jr.Address, out r1, out c1, out r2, out c2)) { jr.Row1 = r1; jr.Col1 = c1; }
             jr.Grid = JournalGrid(one.ContainsKey("formula") ? one["formula"] : null, jr.Rows, jr.Cols);
+            jr.Completed = one.ContainsKey("completed") && one["completed"] is bool && (bool)one["completed"];
+            jr.AfterGrid = one.ContainsKey("after") ? JournalGrid(one["after"], jr.Rows, jr.Cols) : null;
             list.Add(jr);
         }
         return list;
+    }
+
+    private static int JournalVersion(Dictionary<string, object> cap)
+    {
+        if (cap == null || !cap.ContainsKey("version")) return 1;
+        return JournalInt(cap["version"], 1);
+    }
+
+    /// <summary>Check a journal's workbook identity. Old journals have none: hasIdentity=false.
+    /// A journal that carries identity must match the current workbook path and stable key.</summary>
+    private static bool JournalOwnership(dynamic wb, Dictionary<string, object> cap, out bool hasIdentity, out string journalPath)
+    {
+        hasIdentity = false;
+        journalPath = null;
+        Dictionary<string, object> info = cap != null && cap.ContainsKey("workbook") ? cap["workbook"] as Dictionary<string, object> : null;
+        if (info == null) return false;
+        string jp = info.ContainsKey("path") ? Convert.ToString(info["path"], CultureInfo.InvariantCulture) : null;
+        string jk = info.ContainsKey("key") ? Convert.ToString(info["key"], CultureInfo.InvariantCulture) : null;
+        if (string.IsNullOrEmpty(jp) || string.IsNullOrEmpty(jk)) return false;
+        hasIdentity = true;
+        journalPath = jp;
+        string current = JournalWorkbookPath(wb);
+        if (!string.Equals(FullPathOf(jp), current, StringComparison.OrdinalIgnoreCase)) return false;
+        return string.Equals(jk, DocKey(current), StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsEmptyFormula(object v) { return v == null || (v is string && ((string)v).Length == 0); }
@@ -3397,6 +3518,41 @@ internal static partial class Program
         return false;
     }
 
+    /// <summary>Normalize a Range.Formula result to a 0-based [rows, cols] grid. COM may return
+    /// a scalar for a single cell or a 2-D array whose lower bounds start at either 0 or 1.</summary>
+    private static object[,] FormulaGrid(object raw, int rows, int cols)
+    {
+        if (rows < 1) rows = 1;
+        if (cols < 1) cols = 1;
+        Array arr = raw as Array;
+        if (arr == null)
+        {
+            if (rows != 1 || cols != 1) return null;
+            object[,] one = new object[1, 1];
+            one[0, 0] = raw;
+            return one;
+        }
+        if (arr.Rank != 2 || arr.GetLength(0) != rows || arr.GetLength(1) != cols) return null;
+        int r0 = arr.GetLowerBound(0), c0 = arr.GetLowerBound(1);
+        object[,] grid = new object[rows, cols];
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                grid[r, c] = arr.GetValue(r0 + r, c0 + c);
+        return grid;
+    }
+
+    /// <summary>Compare two Range.Formula read-backs: scalar or 0/1-based 2-D array, exact shape.</summary>
+    private static bool FormulaRangeSame(object expected, object actual, int rows, int cols)
+    {
+        object[,] a = FormulaGrid(expected, rows, cols);
+        object[,] b = FormulaGrid(actual, rows, cols);
+        if (a == null || b == null) return false;
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                if (!FormulaSame(a[r, c], b[r, c])) return false;
+        return true;
+    }
+
     private static Dictionary<string, dynamic> SheetMapOf(dynamic wb)
     {
         Dictionary<string, dynamic> map = new Dictionary<string, dynamic>(StringComparer.OrdinalIgnoreCase);
@@ -3412,9 +3568,52 @@ internal static partial class Program
         return map;
     }
 
+    private static Dictionary<string, object> JournalConflict(string sheet, string cell, object before, object after, object now)
+    {
+        Dictionary<string, object> c = new Dictionary<string, object>();
+        c["sheet"] = sheet;
+        c["cell"] = cell;
+        c["reason"] = "editedAfterBatch";
+        c["before"] = JsonCellValue(before);
+        c["expectedAfter"] = JsonCellValue(after);
+        c["current"] = JsonCellValue(now);
+        return c;
+    }
+
+    private sealed class JournalRestoreWrite
+    {
+        public dynamic Ws;
+        public string Sheet = "";
+        public string Address = "";
+        public object Payload;
+        public object Expected;   // preflight Range.Formula read-back
+        public int Rows = 1, Cols = 1;
+        public int Cells = 1;
+        public int Row1 = 1, Col1 = 1;
+        public bool IsRange;      // non-selective full-range write
+    }
+
+    private static Dictionary<string, object> JournalWriteConflict(string sheet, string cell, string reason, object expected, object current, string error)
+    {
+        Dictionary<string, object> c = new Dictionary<string, object>();
+        c["sheet"] = sheet;
+        c["cell"] = cell;
+        c["reason"] = reason;
+        c["expected"] = JsonCellValue(expected);
+        c["current"] = JsonCellValue(current);
+        if (error != null) c["error"] = error;
+        return c;
+    }
+
     /// <summary>diff against a batch journal: which cells of the ranges that batch wrote differ now.</summary>
     private static object DiffJournal(Bag a, dynamic wb, Dictionary<string, object> cap, string path)
     {
+        bool hasIdentity;
+        string journalBook;
+        bool owns = JournalOwnership(wb, cap, out hasIdentity, out journalBook);
+        if (hasIdentity && !owns)
+            throw new Fail("JOURNAL_MISMATCH", "This batch journal belongs to a different workbook (journal: " + journalBook
+                + "; current: " + JournalWorkbookPath(wb) + "). Nothing was read or written.");
         List<JournalRange> ranges = JournalRanges(cap);
         Dictionary<string, dynamic> sheetMap = SheetMapOf(wb);
         int max = a.Int("max", 200);
@@ -3453,20 +3652,31 @@ internal static partial class Program
         Dictionary<string, object> r2 = new Dictionary<string, object>();
         r2["since"] = path;
         r2["format"] = "journal";
+        r2["version"] = (long)JournalVersion(cap);
         r2["changes"] = changed;
         r2["totalChanges"] = total;
         if (total > max) r2["truncated"] = true;
         if (skippedMissingSheet.Count > 0) r2["skippedMissingSheet"] = skippedMissingSheet;
         if (notCaptured.Count > 0) r2["notCaptured"] = notCaptured;
+        if (!hasIdentity) r2["legacyJournal"] = true;
         r2["note"] = "batch journal: only the ranges this batch wrote are compared. Formula cells elsewhere that moved because the workbook recalculated are not covered - take a full snapshot before the batch to see those.";
         return r2;
     }
 
     /// <summary>restore from a batch journal: put the ranges that batch wrote back to what they
-    /// held before it. Cells added elsewhere since the batch are NOT cleared (the journal does not
-    /// know them); -KeepExtras is accepted for symmetry and changes nothing.</summary>
+    /// held before it, but only cells that still hold our post-write value. A cell that equals the
+    /// prior value is skipped; a cell that differs from both is a conflict and is left untouched
+    /// (and a range containing a conflict is skipped as a whole). Old journals without workbook
+    /// identity / post-write evidence are preview only - zero writes.</summary>
     private static object RestoreJournal(Bag a, dynamic wb, Dictionary<string, object> cap, string path)
     {
+        bool hasIdentity;
+        string journalBook;
+        bool owns = JournalOwnership(wb, cap, out hasIdentity, out journalBook);
+        if (hasIdentity && !owns)
+            throw new Fail("JOURNAL_MISMATCH", "This batch journal belongs to a different workbook (journal: " + journalBook
+                + "; current: " + JournalWorkbookPath(wb) + "). Restore refused; nothing was written.");
+        int version = JournalVersion(cap);
         List<JournalRange> ranges = JournalRanges(cap);
         Dictionary<string, dynamic> sheetMap = SheetMapOf(wb);
         string cellsSpec = a.Str("cells", null);
@@ -3475,7 +3685,134 @@ internal static partial class Program
         List<object> skippedMissingSheet = new List<object>();
         List<object> notInJournal = new List<object>();
         List<object> notCaptured = new List<object>();
-        List<object[]> plan = new List<object[]>();   // {ws, address, scalar | null, block | null, cells}
+
+        List<string> previewReasons = new List<string>();
+        bool anyMissingBefore = false, anyMissingAfter = false, anyIncomplete = false;
+        foreach (JournalRange jr in ranges)
+        {
+            if (jr.Grid == null) anyMissingBefore = true;
+            if (jr.AfterGrid == null) anyMissingAfter = true;
+            if (!jr.Completed) anyIncomplete = true;
+        }
+        if (ranges.Count == 0) previewReasons.Add("journal has no entries");
+        if (version < 2)
+        {
+            if (!hasIdentity) previewReasons.Add("legacy journal has no workbook identity");
+            previewReasons.Add("legacy journal has no post-write read-back values or completion markers");
+        }
+        else
+        {
+            if (!hasIdentity) previewReasons.Add("journal has no workbook identity");
+            if (anyIncomplete) previewReasons.Add("journal entries were not marked completed after write read-back");
+            if (anyMissingAfter) previewReasons.Add("journal has no post-write read-back values for some ranges");
+        }
+        if (anyMissingBefore) previewReasons.Add("journal is missing pre-write values for some ranges");
+
+        // ---- preview-only path: old/incomplete journals never write cells
+        if (previewReasons.Count > 0)
+        {
+            int maxPreview = a.Int("max", 200);
+            if (maxPreview < 1) maxPreview = 200;
+            int would = 0;
+            List<object> planned = new List<object>();
+            if (selective)
+            {
+                foreach (string raw in cellsSpec.Split(','))
+                {
+                    string entry = raw.Trim();
+                    if (entry.Length == 0) continue;
+                    string sh, addr;
+                    SplitRef(entry, out sh, out addr);
+                    if (sh == null) sh = defaultSheet;
+                    if (sh == null || addr == null) throw new Fail("BAD_ARGS", "cell entries must look like \"Sheet!C2\" (got \"" + entry + "\")");
+                    int row, col;
+                    if (!ParseA1(addr, out row, out col)) { notInJournal.Add(CellKeyOf(sh, addr)); continue; }
+                    dynamic ws;
+                    if (!sheetMap.TryGetValue(sh, out ws)) { skippedMissingSheet.Add(CellKeyOf(sh, addr)); continue; }
+                    JournalRange hit = null;
+                    JournalRange uncaptured = null;
+                    foreach (JournalRange jr in ranges)
+                        if (string.Equals(jr.Sheet, sh, StringComparison.OrdinalIgnoreCase)
+                            && row >= jr.Row1 && row < jr.Row1 + jr.Rows && col >= jr.Col1 && col < jr.Col1 + jr.Cols)
+                        {
+                            if (jr.Grid != null) hit = jr; else uncaptured = jr;
+                        }
+                    if (hit == null)
+                    {
+                        if (uncaptured != null) notCaptured.Add(CellKeyOf(sh, addr)); else notInJournal.Add(CellKeyOf(sh, addr));
+                        continue;
+                    }
+                    object before = hit.Grid[row - hit.Row1, col - hit.Col1];
+                    object isNow = null;
+                    try { object[,] ng = ReadValues0(ws.Range(addr).Formula); isNow = (ng.GetLength(0) >= 2 && ng.GetLength(1) >= 2) ? ng[1, 1] : ng[0, 0]; }
+                    catch (Exception) { skippedMissingSheet.Add(CellKeyOf(sh, addr)); continue; }
+                    if (FormulaSame(before, isNow)) continue;
+                    would++;
+                    if (planned.Count < maxPreview)
+                    {
+                        Dictionary<string, object> item = new Dictionary<string, object>();
+                        item["sheet"] = sh; item["cell"] = addr;
+                        item["current"] = JsonCellValue(isNow); item["before"] = JsonCellValue(before);
+                        planned.Add(item);
+                    }
+                }
+            }
+            else
+            {
+                foreach (JournalRange jr in ranges)
+                {
+                    dynamic ws;
+                    if (!sheetMap.TryGetValue(jr.Sheet, out ws)) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+                    if (jr.Grid == null) { notCaptured.Add(jr.Sheet + "!" + jr.Address); continue; }
+                    object[,] now;
+                    try { now = ReadValues0(ws.Range(jr.Address).Formula); }
+                    catch (Exception) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+                    for (int r = 0; r < jr.Rows; r++)
+                        for (int c = 0; c < jr.Cols; c++)
+                        {
+                            object before = jr.Grid[r, c];
+                            object isNow = (r + 1 <= now.GetLength(0) && c + 1 <= now.GetLength(1)) ? now[r + 1, c + 1] : null;
+                            if (FormulaSame(before, isNow)) continue;
+                            would++;
+                            if (planned.Count < maxPreview)
+                            {
+                                Dictionary<string, object> item = new Dictionary<string, object>();
+                                item["sheet"] = jr.Sheet;
+                                item["cell"] = ColLetter(jr.Col1 + c) + (jr.Row1 + r).ToString(CultureInfo.InvariantCulture);
+                                item["current"] = JsonCellValue(isNow); item["before"] = JsonCellValue(before);
+                                planned.Add(item);
+                            }
+                        }
+                }
+            }
+            Dictionary<string, object> pres = new Dictionary<string, object>();
+            pres["since"] = path;
+            pres["format"] = "journal";
+            pres["version"] = (long)version;
+            pres["previewOnly"] = true;
+            pres["restored"] = 0;
+            pres["cleared"] = 0;
+            pres["ranges"] = ranges.Count;
+            pres["wouldRestore"] = would;
+            List<object> reasonsObj = new List<object>();
+            foreach (string reason in previewReasons) reasonsObj.Add(reason);
+            pres["reasons"] = reasonsObj;
+            if (planned.Count > 0) pres["planned"] = planned;
+            if (would > planned.Count) pres["truncated"] = true;
+            if (skippedMissingSheet.Count > 0) pres["skippedMissingSheet"] = skippedMissingSheet;
+            if (notInJournal.Count > 0) pres["notInJournal"] = notInJournal;
+            if (notCaptured.Count > 0) pres["notCaptured"] = notCaptured;
+            pres["note"] = "preview only: this journal lacks workbook identity or post-write read-back evidence, so no cells were written. Review reasons/planned, take a fresh snapshot before restoring.";
+            return pres;
+        }
+
+        // ---- v2 normal path: build writes only for cells that still hold our post-write value
+        int maxConflicts = a.Int("max", 200);
+        if (maxConflicts < 1) maxConflicts = 200;
+        int conflictCount = 0;
+        List<object> conflicts = new List<object>();
+        List<object> skippedConflictRanges = new List<object>();
+        List<JournalRestoreWrite> writes = new List<JournalRestoreWrite>();
 
         if (selective)
         {
@@ -3497,14 +3834,38 @@ internal static partial class Program
                     if (string.Equals(jr.Sheet, sh, StringComparison.OrdinalIgnoreCase)
                         && row >= jr.Row1 && row < jr.Row1 + jr.Rows && col >= jr.Col1 && col < jr.Col1 + jr.Cols)
                     {
-                        if (jr.Grid != null) hit = jr; else uncaptured = jr;
+                        if (jr.Grid != null && jr.AfterGrid != null) hit = jr; else uncaptured = jr;
                     }
                 if (hit == null)
                 {
                     if (uncaptured != null) notCaptured.Add(CellKeyOf(sh, addr)); else notInJournal.Add(CellKeyOf(sh, addr));
                     continue;
                 }
-                plan.Add(new object[] { ws, addr, JournalValue(hit.Grid[row - hit.Row1, col - hit.Col1]), null, 1 });
+                int rr = row - hit.Row1, cc = col - hit.Col1;
+                object before = hit.Grid[rr, cc];
+                object after = hit.AfterGrid[rr, cc];
+                object isNow;
+                try
+                {
+                    object rawNow = ws.Range(addr).Formula;
+                    object[,] ng = FormulaGrid(rawNow, 1, 1);
+                    if (ng == null) { skippedMissingSheet.Add(CellKeyOf(sh, addr)); continue; }
+                    isNow = ng[0, 0];
+                }
+                catch (Exception) { skippedMissingSheet.Add(CellKeyOf(sh, addr)); continue; }
+                if (FormulaSame(before, isNow)) continue;             // already back at prior value
+                if (FormulaSame(after, isNow))
+                {
+                    JournalRestoreWrite w = new JournalRestoreWrite();
+                    w.Ws = ws; w.Sheet = sh; w.Address = addr;
+                    w.Payload = JournalValue(before);
+                    w.Expected = isNow;
+                    w.Row1 = row; w.Col1 = col;
+                    writes.Add(w);
+                    continue;
+                }
+                conflictCount++;
+                if (conflicts.Count < maxConflicts) conflicts.Add(JournalConflict(sh, addr, before, after, isNow));
             }
         }
         else
@@ -3513,9 +3874,51 @@ internal static partial class Program
             {
                 dynamic ws;
                 if (!sheetMap.TryGetValue(jr.Sheet, out ws)) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
-                if (jr.Grid == null) { notCaptured.Add(jr.Sheet + "!" + jr.Address); continue; }
-                bool single = jr.Rows * jr.Cols == 1;
-                plan.Add(new object[] { ws, jr.Address, single ? JournalValue(jr.Grid[0, 0]) : null, single ? null : jr.Grid, jr.Rows * jr.Cols });
+                if (jr.Grid == null || jr.AfterGrid == null) { notCaptured.Add(jr.Sheet + "!" + jr.Address); continue; }
+                object rawNow;
+                object[,] now;
+                try
+                {
+                    rawNow = ws.Range(jr.Address).Formula;
+                    now = FormulaGrid(rawNow, jr.Rows, jr.Cols);
+                }
+                catch (Exception) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+                if (now == null) { skippedMissingSheet.Add(jr.Sheet + "!" + jr.Address); continue; }
+                int candidates = 0;
+                int conflictsHere = 0;
+                List<Dictionary<string, object>> local = new List<Dictionary<string, object>>();
+                for (int r = 0; r < jr.Rows; r++)
+                    for (int c = 0; c < jr.Cols; c++)
+                    {
+                        object before = jr.Grid[r, c];
+                        object after = jr.AfterGrid[r, c];
+                        object isNow = now[r, c];
+                        if (FormulaSame(before, isNow)) continue;
+                        if (FormulaSame(after, isNow)) { candidates++; continue; }
+                        conflictsHere++;
+                        if (conflicts.Count + local.Count < maxConflicts)
+                            local.Add(JournalConflict(jr.Sheet,
+                                ColLetter(jr.Col1 + c) + (jr.Row1 + r).ToString(CultureInfo.InvariantCulture),
+                                before, after, isNow));
+                    }
+                if (conflictsHere > 0)
+                {
+                    conflictCount += conflictsHere;
+                    foreach (Dictionary<string, object> item in local) conflicts.Add(item);
+                    skippedConflictRanges.Add(jr.Sheet + "!" + jr.Address);
+                    continue;   // a range with any conflict is never overwritten as a block
+                }
+                if (candidates > 0)
+                {
+                    bool single = jr.Rows * jr.Cols == 1;
+                    JournalRestoreWrite w = new JournalRestoreWrite();
+                    w.Ws = ws; w.Sheet = jr.Sheet; w.Address = jr.Address;
+                    w.Payload = single ? JournalValue(jr.Grid[0, 0]) : (object)jr.Grid;
+                    w.Expected = rawNow;
+                    w.Rows = jr.Rows; w.Cols = jr.Cols; w.Cells = candidates;
+                    w.Row1 = jr.Row1; w.Col1 = jr.Col1; w.IsRange = true;
+                    writes.Add(w);
+                }
             }
         }
 
@@ -3524,31 +3927,62 @@ internal static partial class Program
         PerfState perf = PerfOn();
         try
         {
-            foreach (object[] p in plan)
+            foreach (JournalRestoreWrite p in writes)
             {
-                dynamic ws = (dynamic)p[0];
-                string addr = (string)p[1];
+                dynamic ws = p.Ws;
+                string addr = p.Address;
                 dynamic range = ws.Range(addr);
                 object old = null;
-                try { old = range.Formula; } catch (Exception) { old = null; }
-                // Only the cells that really differ are counted; a range (or a listed cell) that
-                // already holds what the journal recorded is left alone.
-                object[,] now = ReadValues0(old);
-                object[,] block = p[3] as object[,];
-                int rows = block != null ? block.GetLength(0) : 1, cols = block != null ? block.GetLength(1) : 1;
-                int differ = 0;
-                for (int r = 0; r < rows; r++)
-                    for (int c = 0; c < cols; c++)
+                bool readOk = false;
+                string readError = null;
+                try { old = range.Formula; readOk = true; }
+                catch (Exception re) { readOk = false; readError = Clean(re.Message); }
+                if (!readOk)
+                {
+                    conflictCount++;
+                    if (conflicts.Count < maxConflicts)
+                        conflicts.Add(JournalWriteConflict(p.Sheet, addr, "readbackFailed",
+                            p.Rows * p.Cols == 1 ? p.Expected : null, null, readError));
+                    if (p.IsRange) skippedConflictRanges.Add(p.Sheet + "!" + addr);
+                    continue;
+                }
+                if (!FormulaRangeSame(p.Expected, old, p.Rows, p.Cols))
+                {
+                    // A later edit landed between planning and writing: leave it untouched.
+                    object[,] wasGrid = FormulaGrid(p.Expected, p.Rows, p.Cols);
+                    object[,] nowGrid = FormulaGrid(old, p.Rows, p.Cols);
+                    int added = 0;
+                    if (wasGrid != null && nowGrid != null)
                     {
-                        object was = block != null ? block[r, c] : p[2];
-                        object isNow = (r + 1 <= now.GetLength(0) && c + 1 <= now.GetLength(1)) ? now[r + 1, c + 1] : null;
-                        if (!FormulaSame(was, isNow)) differ++;
+                        for (int r = 0; r < p.Rows; r++)
+                            for (int c = 0; c < p.Cols; c++)
+                            {
+                                if (FormulaSame(wasGrid[r, c], nowGrid[r, c])) continue;
+                                conflictCount++;
+                                added++;
+                                if (conflicts.Count < maxConflicts)
+                                {
+                                    string cell = (p.Rows * p.Cols == 1)
+                                        ? addr
+                                        : ColLetter(p.Col1 + c) + (p.Row1 + r).ToString(CultureInfo.InvariantCulture);
+                                    conflicts.Add(JournalWriteConflict(p.Sheet, cell, "editedAfterPreflight",
+                                        wasGrid[r, c], nowGrid[r, c], null));
+                                }
+                            }
                     }
-                if (differ == 0) continue;
-                done.Add(new object[] { ws, addr, old, p[4] });
-                if (block != null) range.Formula = block;
-                else range.Formula = p[2];
-                restored += differ;
+                    if (added == 0)
+                    {
+                        conflictCount++;
+                        if (conflicts.Count < maxConflicts)
+                            conflicts.Add(JournalWriteConflict(p.Sheet, addr, "editedAfterPreflight",
+                                p.Rows * p.Cols == 1 ? p.Expected : null, null, null));
+                    }
+                    if (p.IsRange) skippedConflictRanges.Add(p.Sheet + "!" + addr);
+                    continue;
+                }
+                done.Add(new object[] { ws, addr, old, p.Cells });
+                range.Formula = p.Payload;
+                restored += p.Cells;
             }
         }
         catch (Exception e)
@@ -3574,15 +4008,29 @@ internal static partial class Program
         Dictionary<string, object> res = new Dictionary<string, object>();
         res["since"] = path;
         res["format"] = "journal";
+        res["version"] = (long)version;
         res["restored"] = restored;
         res["cleared"] = 0;
         res["ranges"] = ranges.Count;
         if (skippedMissingSheet.Count > 0) res["skippedMissingSheet"] = skippedMissingSheet;
         if (notInJournal.Count > 0) res["notInJournal"] = notInJournal;
         if (notCaptured.Count > 0) res["notCaptured"] = notCaptured;
-        res["note"] = restored == 0
-            ? "the ranges already match the journal"
-            : "batch journal: only the ranges this batch wrote were put back; cells added elsewhere since the batch are left alone (a full snapshot restores those as well). In memory only - run diff to verify, then save.";
+        if (conflictCount > 0)
+        {
+            res["conflictCount"] = conflictCount;
+            res["conflicts"] = conflicts;
+            if (conflicts.Count < conflictCount) res["conflictsTruncated"] = true;
+            if (skippedConflictRanges.Count > 0) res["skippedRanges"] = skippedConflictRanges;
+        }
+        if (conflictCount > 0)
+            res["note"] = "batch journal: " + restored + " cell(s) restored; " + conflictCount
+                + " conflict(s) were changed after this batch or during restore and left untouched"
+                + (skippedConflictRanges.Count > 0 ? " (affected ranges were skipped as whole blocks)" : "")
+                + ". In memory only - run diff to verify, then save.";
+        else
+            res["note"] = restored == 0
+                ? "the ranges already match the journal"
+                : "batch journal: only the ranges this batch wrote were put back; cells added elsewhere since the batch are left alone (a full snapshot restores those as well). In memory only - run diff to verify, then save.";
         return res;
     }
 
@@ -3657,9 +4105,17 @@ internal static partial class Program
     private static object CloseBook(Bag a)
     {
         string full = FullPathOf(a.Need("doc"));
-        dynamic wb = FindOpen(full);
-        if (wb == null) throw new Fail("NOT_OPEN", "The workbook is not open: " + full);
+        dynamic wb = RequireBook(a, false);
         bool save = a.Flag("save", false);
+        bool discard = a.Flag("discard", false);
+        if (save && discard)
+            throw new Fail("BAD_ARGS", "close accepts either -Save or -Discard, not both.");
+        object savedState = TryGet(() => (object)wb.Saved, null);
+        bool wasSaved = savedState is bool && (bool)savedState;
+        if (!save && !discard && !wasSaved)
+            throw new Fail("UNSAVED",
+                "The workbook has unsaved changes and was left open. Save and close with close -Doc <path> -Save,"
+                + " or discard the changes explicitly with close -Doc <path> -Discard.");
         try { ClearHint(wb); } catch (Exception) { }
         wb.Close(save);
         // Marker is deliberately KEPT: once a workbook is closed, any later command must
@@ -3668,11 +4124,18 @@ internal static partial class Program
         // Closing the last workbook kills the automation instance silently (same as Writer).
         dynamic app = App(false, false);
         int left = 0;
-        try { left = (int)app.Workbooks.Count; } catch (Exception) { left = 0; }
+        bool leftKnown = false;
+        if (app != null)
+        {
+            object count = TryGet(() => (object)(int)app.Workbooks.Count, null);
+            if (count is int) { left = (int)count; leftKnown = true; }
+        }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["closed"] = full;
-        r["workbooksLeft"] = left;
-        if (left == 0)
+        r["saved"] = save || wasSaved;
+        r["discarded"] = discard && !wasSaved;
+        r["workbooksLeft"] = leftKnown ? left : -1;
+        if (app != null && leftKnown && left == 0)
         {
             try { app.Quit(); } catch (Exception) { }
             // v1.36: the automation instance is gone - drop the cached COM object instead of
@@ -4050,10 +4513,28 @@ internal static partial class Program
 
     private static object FinishCmd(Bag a)
     {
-        dynamic wb = RequireBook(a, true);
+        string full = FullPathOf(a.Need("doc"));
+        dynamic wb = FindOpen(full);
         string note = a.Str("note", "");
-        bool savedBefore = TryGet(() => (object)wb.Saved, true) is bool && (bool)TryGet(() => (object)wb.Saved, true);
         string timeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        if (wb == null)
+        {
+            Dictionary<string, object> skipped = new Dictionary<string, object>();
+            skipped["skipped"] = true;
+            skipped["reason"] = MarkerHas(full) ? "DOC_CLOSED" : "NOT_OPEN";
+            skipped["doc"] = full;
+            skipped["statusLine"] = "AI finish skipped: workbook is not open (" + Path.GetFileName(full) + ")";
+            bool quietS = a.Flag("quiet", false);
+            bool toastS = !quietS && a.Flag("toast", true);
+            if (toastS) toastS = ShowBalloon("WPS \u8868\u683c AI \u52a9\u624b", skipped["statusLine"].ToString());  // WPS 表格 AI 助手
+            skipped["toast"] = toastS;
+            bool soundS = !quietS && a.Flag("sound", true);
+            if (soundS) soundS = PlayAsterisk();
+            skipped["sound"] = soundS;
+            skipped["note"] = "workbook is not open; finish skipped without reopening it or touching another workbook";
+            return skipped;
+        }
+        bool savedBefore = TryGet(() => (object)wb.Saved, true) is bool && (bool)TryGet(() => (object)wb.Saved, true);
         string statusLine = "\u2705 AI \u5df2\u5b8c\u6210 " + timeText                      // ✅ AI 已完成 ...
             + (note.Length > 0 ? " | " + note : "")
             + " | " + (savedBefore ? "\u4fdd\u5b58\u65f6\u70b9\uff1a\u5df2\u5b58" : "\u672a\u4fdd\u5b58");  // 保存时点：已存 / 未保存
@@ -4103,7 +4584,16 @@ internal static partial class Program
     {
         dynamic app = App(false, false);
         if (app == null) return new Dictionary<string, object> { { "processes", ProcessCount("et") } };
+        object count = TryGet(() => (object)(int)app.Workbooks.Count, null);
+        if (!(count is int))
+            throw new Fail("QUIT_REFUSED",
+                "Refused to quit WPS Spreadsheets: could not verify that no workbooks are open; no workbook was closed.");
+        int n = (int)count;
+        if (n != 0)
+            throw new Fail("QUIT_REFUSED",
+                "Refused to quit WPS Spreadsheets: " + n + " workbook(s) are open. Ownership is not inferred from earlier attachments and no workbook was closed.");
         try { app.Quit(); } catch (Exception) { }
-        return new Dictionary<string, object> { { "processes", ProcessCount("et") } };
+        _app = null;
+        return new Dictionary<string, object> { { "processes", ProcessCount("et") }, { "workbooksClosed", 0L }, { "quit", true } };
     }
 }

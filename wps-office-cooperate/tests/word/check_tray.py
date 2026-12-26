@@ -89,7 +89,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
     try:
         if STATE.exists():
@@ -139,7 +139,7 @@ def main():
     ok &= check("icon retired after the user closed the document", wait_gone(pid3, 25), pid3)
 
     run("open", "-Doc", str(COPY))
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

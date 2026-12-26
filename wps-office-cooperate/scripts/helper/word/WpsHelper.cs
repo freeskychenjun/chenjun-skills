@@ -369,7 +369,6 @@ internal static partial class Program
     /// </summary>
     private static string HandleRequest(string requestJson)
     {
-        _reopened = false;   // per-request flag: a reopen earlier in the same daemon must not stick
         object response;
         try
         {
@@ -400,34 +399,6 @@ internal static partial class Program
             {
                 try { AfterWrite(cmd, docPath, before, live); }
                 catch (Exception) { }
-            }
-            // The document had to be reopened this run (it was closed in WPS): say so, and
-            // cross-check the journal - if the last recorded state was "unsaved", the close may
-            // have thrown away both the agent's and the human's edits.
-            if (_reopened && live != null)
-            {
-                Dictionary<string, object> innerRe = null;
-                object payloadRe;
-                if (live.TryGetValue("result", out payloadRe)) innerRe = payloadRe as Dictionary<string, object>;
-                if (innerRe != null)
-                {
-                innerRe["reopened"] = true;
-                bool unsavedAtClose = false;
-                try
-                {
-                    Dictionary<string, object> prior = docPath == null ? null : LoadState(docPath);
-                    if (prior != null && prior.ContainsKey("saved") && prior["saved"] is bool && !(bool)prior["saved"])
-                        unsavedAtClose = true;
-                }
-                catch (Exception) { }
-                if (unsavedAtClose) innerRe["unsavedAtClose"] = true;
-                innerRe["reopenedHint"] = unsavedAtClose
-                    ? "\u8fd9\u4efd\u6587\u6863\u521a\u521a\u4e0d\u5728 WPS \u91cc\uff0c\u5df2\u4ece\u78c1\u76d8\u91cd\u65b0\u6253\u5f00\uff08\u672a\u5f39\u7a97\uff09\u3002"
-                      + "\u4e14\u4e0a\u6b21\u8bb0\u5f55\u65f6\u5b83\u5904\u4e8e\u300c\u672a\u4fdd\u5b58\u300d\u72b6\u6001\u2014\u2014\u5982\u679c\u5173\u95ed\u65f6\u6ca1\u6709\u4fdd\u5b58\uff0c"
-                      + "\u5173\u95ed\u524d\u7684\u6539\u52a8\uff08\u542b\u672c skill \u7684\u4fee\u8ba2/\u6279\u6ce8\uff09\u53ef\u80fd\u5df2\u4e22\u5931\uff1a\u5148 diff \u5feb\u7167\u5bf9\u8d26\u3001\u786e\u8ba4\u540e\u518d\u7ee7\u7eed\uff0c\u5e76\u544a\u77e5\u7528\u6237\u3002"
-                    : "\u8fd9\u4efd\u6587\u6863\u521a\u521a\u4e0d\u5728 WPS \u91cc\uff0c\u5df2\u4ece\u78c1\u76d8\u91cd\u65b0\u6253\u5f00\uff08\u672a\u5f39\u7a97\uff09\u3002"
-                      + "\u82e5\u7528\u6237\u662f\u4e3b\u52a8\u5173\u95ed\u7684\uff0c\u5148\u5411\u4ed6\u786e\u8ba4\u662f\u5426\u7ee7\u7eed\u518d\u52a8\u624b\u3002";
-                }
             }
             response = (object)live ?? Ok(cmd, dispatched);
         }
@@ -822,21 +793,88 @@ internal static partial class Program
         return null;
     }
 
+    private static string MarkerPath()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "wps-office-cooperate", "word-attached.json");
+    }
+
+    private static Dictionary<string, object> MarkerLoad()
+    {
+        try
+        {
+            Dictionary<string, object> d = Json.Parse(File.ReadAllText(MarkerPath(), Encoding.UTF8)) as Dictionary<string, object>;
+            if (d != null) return d;
+        }
+        catch (Exception) { }
+        return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static void MarkerSave(Dictionary<string, object> m)
+    {
+        IDisposable g = WocLocks.State(5000);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(MarkerPath()));
+            string tmp = MarkerPath() + ".tmp";
+            File.WriteAllText(tmp, Json.Write(m), new UTF8Encoding(false));
+            File.Copy(tmp, MarkerPath(), true);
+            try { File.Delete(tmp); } catch (Exception) { }
+        }
+        catch (Exception) { }
+        finally { if (g != null) g.Dispose(); }
+    }
+
+    private static void MarkerSet(string full)
+    {
+        if (string.IsNullOrEmpty(full)) return;
+        IDisposable g = WocLocks.State(5000);
+        try
+        {
+            Dictionary<string, object> m = MarkerLoad();
+            m[FullPathOf(full).ToLowerInvariant()] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            MarkerSave(m);
+        }
+        finally { if (g != null) g.Dispose(); }
+    }
+
+    private static bool MarkerHas(string full)
+    {
+        if (string.IsNullOrEmpty(full)) return false;
+        return MarkerLoad().ContainsKey(FullPathOf(full).ToLowerInvariant());
+    }
+
+    private static void MarkerRemove(string full)
+    {
+        if (string.IsNullOrEmpty(full)) return;
+        IDisposable g = WocLocks.State(5000);
+        try
+        {
+            Dictionary<string, object> m = MarkerLoad();
+            if (m.Remove(FullPathOf(full).ToLowerInvariant())) MarkerSave(m);
+        }
+        finally { if (g != null) g.Dispose(); }
+    }
+
     private static dynamic RequireDoc(Bag a, bool create)
     {
         string path = a.Need("doc");
         string full = FullPathOf(path);
         dynamic doc = FindOpen(full);
-        if (doc != null) return doc;
+        if (doc != null) { MarkerSet(full); return doc; }
+        // Attached earlier but gone now: the user (or something else) closed the document.
+        // Never silently reopen it - report DOC_CLOSED and require an explicit open.
+        if (MarkerHas(full))
+            throw new Fail("DOC_CLOSED",
+                "The document " + full + " was attached by this skill earlier but is no longer open"
+                + " - it was probably closed by the user just now (any unsaved changes were lost with it)."
+                + " Do not keep working silently: if the user wants to continue, reopen it explicitly with open -Doc.");
+        if (!File.Exists(full)) throw new Fail("NOT_OPEN", "The file does not exist: " + full);
         if (!create) throw new Fail("NOT_OPEN", "The document is not open in WPS Writer: " + full + ". Call open first.");
-        // The document was CLOSED under us (the user shut it in WPS). Reopen quietly - no
-        // window popping back into the user's face - and flag it so Main can stamp the response.
-        _reopened = true;
-        return OpenPath(full, false, a.Flag("readOnly", false));
+        dynamic opened = OpenPath(full, false, a.Flag("readOnly", false));
+        MarkerSet(full);
+        return opened;
     }
-
-    // Set when this run had to reopen a document the user had closed; Main stamps the response.
-    private static bool _reopened;
 
     private static dynamic OpenPath(string full, bool show, bool readOnly)
     {
@@ -1028,6 +1066,7 @@ internal static partial class Program
             otherInstancePossible = attached != null && wpsBefore > 1;
             doc = OpenPath(full, show, a.Flag("readOnly", false)); how = "opened";
         }
+        MarkerSet(full);
         Dictionary<string, object> info = DocInfo(doc);
         info["how"] = how;
         // Takeover hint: the moment an agent attaches is otherwise invisible to the user.
@@ -1949,6 +1988,15 @@ internal static partial class Program
             doc.SaveAs2(full, 16); // wdFormatXMLDocument
         }
         else doc.Save();
+        string newFull = Convert.ToString(TryGet(() => (object)doc.FullName, ""), CultureInfo.InvariantCulture);
+        if (!string.Equals(oldFull, newFull, StringComparison.OrdinalIgnoreCase))
+        {
+            // Save-as moves the document identity: move the attachment marker and the state
+            // journal with it so later close/command checks follow the renamed document.
+            try { MarkerRemove(oldFull); } catch (Exception) { }
+            try { MarkerSet(newFull); } catch (Exception) { }
+            try { MoveState(oldFull, newFull); } catch (Exception) { }
+        }
         // A save-as renames the document; keep a takeover caption consistent instead of
         // leaving the OLD file name on the title bar. Only touched when our tag is still there.
         try
@@ -1960,7 +2008,6 @@ internal static partial class Program
                 TrySetCaption(doc, HintCaption(NameOf(doc), keep));
                 // The intent registry is keyed by path, so a save-as must move the entry with the
                 // document - otherwise the next command would fail to re-brand the renamed file.
-                string newFull = Convert.ToString(TryGet(() => (object)doc.FullName, ""), CultureInfo.InvariantCulture);
                 if (!string.Equals(oldFull, newFull, StringComparison.OrdinalIgnoreCase))
                 {
                     HintStateSet(oldFull, null);
@@ -1990,6 +2037,15 @@ internal static partial class Program
     {
         dynamic doc = RequireDoc(a, false);
         bool save = a.Flag("save", false);
+        bool discard = a.Flag("discard", false);
+        if (save && discard)
+            throw new Fail("BAD_ARGS", "close accepts either -Save or -Discard, not both.");
+        object savedState = TryGet(() => (object)doc.Saved, null);
+        bool wasSaved = savedState is bool && (bool)savedState;
+        if (!save && !discard && !wasSaved)
+            throw new Fail("UNSAVED",
+                "The document has unsaved changes and was left open. Save and close with close -Doc <path> -Save,"
+                + " or discard the changes explicitly with close -Doc <path> -Discard.");
         string name = Convert.ToString(TryGet(() => (object)doc.Name, ""), CultureInfo.InvariantCulture);
         string full = Convert.ToString(TryGet(() => (object)doc.FullName, ""), CultureInfo.InvariantCulture);
         // Snapshot the state while the doc is still open, then journal the FINAL saved flag
@@ -2003,20 +2059,31 @@ internal static partial class Program
         doc.Close(save ? 1 : 0); // wdSaveChanges : wdDoNotSaveChanges
         if (closing != null)
         {
-            closing.Saved = save;
-            try { SaveState(full, closing, save ? "close(-Save)" : "close"); } catch (Exception) { }
+            closing.Saved = save || wasSaved;
+            string how = save ? "close(-Save)" : (discard ? "close(-Discard)" : "close");
+            try { SaveState(full, closing, how); } catch (Exception) { }
         }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["closed"] = name;
-        r["saved"] = save;
+        r["saved"] = save || wasSaved;
+        r["discarded"] = discard && !wasSaved;
         int left = 0;
+        bool leftKnown = false;
         dynamic app = App(false, false);
         if (app != null)
         {
-            left = (int)TryGet(() => (object)(int)app.Documents.Count, 0);
-            if (left == 0) { try { app.Quit(); } catch (Exception) { } _app = null; System.Threading.Thread.Sleep(700); }
+            object count = TryGet(() => (object)(int)app.Documents.Count, null);
+            if (count is int) { left = (int)count; leftKnown = true; }
+            // Quit only when the empty collection was actually observed. A failed or
+            // uncertain count must never terminate an instance that may still hold documents.
+            if (leftKnown && left == 0)
+            {
+                try { app.Quit(); } catch (Exception) { }
+                _app = null;
+                System.Threading.Thread.Sleep(700);
+            }
         }
-        r["documentsLeft"] = left;
+        r["documentsLeft"] = leftKnown ? left : -1;
         r["processes"] = ProcessCount("wps");
         return r;
     }
@@ -2426,23 +2493,34 @@ internal static partial class Program
         if (sound) sound = PlayAsterisk();
 
         // Undo the takeover hint (caption tag / status bar) so the window does not stay
-        // branded "AI working" after the round is over. `finish` is documented as usable
-        // without -Doc, so fall back to the active document in that case.
+        // branded "AI working" after the round is over. When -Doc was passed, only that
+        // document is considered: never reopen it and never fall back to another active doc.
         dynamic app = App(false, false);
         dynamic doc = null;
+        string missing = null;
+        string targetFull = null;
         if (docName != null)
         {
-            try { doc = FindOpen(FullPathOf(docName)); } catch (Exception) { }
+            targetFull = FullPathOf(docName);
+            try { doc = FindOpen(targetFull); } catch (Exception) { }
+            if (doc == null) missing = MarkerHas(targetFull) ? "DOC_CLOSED" : "NOT_OPEN";
         }
-        if (doc == null && app != null) doc = ActiveDoc(app);
-        Dictionary<string, object> cleared = ClearHint(doc);
+        else if (app != null) doc = ActiveDoc(app);
+        Dictionary<string, object> cleared = doc == null ? null : ClearHint(doc);
 
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["statusText"] = statusText;
         r["toast"] = toast;
         r["sound"] = sound;
-        if (doc != null) r["hintCleared"] = cleared;
-        r["note"] = "notification only - the document was not touched";
+        if (cleared != null) r["hintCleared"] = cleared;
+        if (missing != null)
+        {
+            r["skipped"] = true;
+            r["reason"] = missing;
+            r["doc"] = targetFull;
+            r["note"] = "notification only - the requested document is not open; nothing was opened and no other document was touched";
+        }
+        else r["note"] = "notification only - the document was not touched";
         return r;
     }
 
@@ -2452,11 +2530,14 @@ internal static partial class Program
         int before = ProcessCount("wps");
         if (app != null)
         {
-            int n = (int)TryGet(() => (object)(int)app.Documents.Count, 0);
-            for (int k = n; k >= 1; k--)
-            {
-                try { app.Documents.Item(k).Close(0); } catch (Exception) { }
-            }
+            object count = TryGet(() => (object)(int)app.Documents.Count, null);
+            if (!(count is int))
+                throw new Fail("QUIT_REFUSED",
+                    "Refused to quit WPS Writer: could not verify that no documents are open; no document was closed.");
+            int n = (int)count;
+            if (n != 0)
+                throw new Fail("QUIT_REFUSED",
+                    "Refused to quit WPS Writer: " + n + " document(s) are open. Ownership is not inferred from earlier attachments and no document was closed.");
             try { app.Quit(); } catch (Exception) { }
             _app = null;
         }

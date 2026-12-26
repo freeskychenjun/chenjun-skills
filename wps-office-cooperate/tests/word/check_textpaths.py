@@ -108,8 +108,7 @@ def main():
                   json.dumps(df['result']['summary'], ensure_ascii=False)[:200] if df and df.get('ok') else str(df)[:200])
             check('%s revisions exercised: %s' % (fx.name, info.get('revisions')),
                   True)
-            run(['close', '-Doc', doc, '-NoSave']) if False else None
-            run(['close', '-Doc', doc])
+            run(['close', '-Doc', doc, '-Discard'])
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)

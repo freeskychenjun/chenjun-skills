@@ -115,7 +115,7 @@ $runFailed = $false
 if (-not $SkipRun) {
     # Close a deck left open by an interrupted earlier run (best effort only).
     if (Test-Path -LiteralPath $Deck) {
-        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck) | Out-Null
+        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck, '-Discard') | Out-Null
     }
 
     if (Test-Path -LiteralPath $OutDir) {
@@ -182,13 +182,13 @@ if (-not $SkipRun) {
             '-From', '3', '-Count', '1')
 
         # No -Save: the acceptance run must not alter the fixture copy.
-        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck) | Out-Null
+        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck, '-Discard') | Out-Null
     } catch {
         Write-Host ('ERROR: ' + $_) -ForegroundColor Red
         $runFailed = $true
     } finally {
         # Leave no deck open and no helper daemon behind.
-        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck) | Out-Null
+        Invoke-Woc -WocArgs @('ppt', 'close', '-Doc', $Deck, '-Discard') | Out-Null
         Invoke-Woc -WocArgs @('ppt', 'serve', '-Action', 'stop') | Out-Null
     }
 

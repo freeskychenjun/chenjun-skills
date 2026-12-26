@@ -16,10 +16,16 @@
 # visible to the dot-sourcing script), and $PSScriptRoot inside this file is scripts\ - the folder
 # this file lives in, which also holds the wrappers and their helper\ sources.
 
+# woc-common.ps1 owns the length-prefixed pipe protocol and its bounded connect/write/read
+# helpers; dot-source it so wrappers and tests share one transport implementation.
+. "$PSScriptRoot\woc-common.ps1"
+
 # ---------------------------------------------------------------- shared helpers
 
-function Write-Error-Json([string]$code, [string]$message) {
-    $payload = @{ ok = $false; error = @{ code = $code; message = $message } }
+function Write-Error-Json([string]$code, [string]$message, [switch]$OutcomeUnknown) {
+    $err = [ordered]@{ code = $code; message = $message }
+    if ($OutcomeUnknown) { $err['outcome'] = 'unknown' }
+    $payload = [ordered]@{ ok = $false; error = $err }
     [Console]::Out.Write(($payload | ConvertTo-Json -Depth 6 -Compress))
     exit 1
 }
@@ -91,93 +97,32 @@ function Get-DaemonPipeName([string]$app, [string]$shaGen12) { return ('woc-' + 
 #                   COM call blocked by a WPS dialog answers nothing at all, and an unbounded
 #                   $pipe.Read would then wait exactly as long as the dialog stays open - forever.
 function Invoke-Daemon([string]$payload, [int]$connectMs, [int]$ReadTimeoutMs = 0) {
+    $script:wocLastDaemonStatus = $null
     if ($script:daemonPipe -eq $null) { return $null }
-    $pipe = $null
-    try {
-        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $script:daemonPipe, [System.IO.Pipes.PipeDirection]::InOut)
-        $pipe.Connect($connectMs)
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
-        $len = [System.BitConverter]::GetBytes([int]$bytes.Length)
-        $pipe.Write($len, 0, 4)
-        $pipe.Write($bytes, 0, $bytes.Length)
-        $pipe.Flush()
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        $hdr = New-Object byte[] 4
-        $got = 0
-        while ($got -lt 4) {
-            $n = Read-PipeBounded -Pipe $pipe -Buffer $hdr -Offset $got -Count (4 - $got) -Watch $watch -TimeoutMs $ReadTimeoutMs
-            if ($n -eq -1) { return (New-DaemonTimeoutEnvelope $ReadTimeoutMs) }
-            if ($n -le 0) { return $null }
-            $got += $n
-        }
-        $total = [System.BitConverter]::ToInt32($hdr, 0)
-        if ($total -le 0 -or $total -gt 33554432) { return $null }
-        $buf = New-Object byte[] $total
-        $got = 0
-        while ($got -lt $total) {
-            $n = Read-PipeBounded -Pipe $pipe -Buffer $buf -Offset $got -Count ($total - $got) -Watch $watch -TimeoutMs $ReadTimeoutMs
-            if ($n -eq -1) { return (New-DaemonTimeoutEnvelope $ReadTimeoutMs) }
-            if ($n -le 0) { return $null }
-            $got += $n
-        }
-        return [System.Text.Encoding]::UTF8.GetString($buf)
-    } catch {
-        return $null
-    } finally {
-        if ($pipe) { try { $pipe.Dispose() } catch { } }
+    $ex = Invoke-WocPipeExchange -PipeName $script:daemonPipe -Json $payload -ConnectMs $connectMs -TimeoutMs $ReadTimeoutMs
+    $script:wocLastDaemonStatus = $ex
+    if ([bool]$ex['ok']) { return [string]$ex['text'] }
+    if ([bool]$ex['timedOut'] -and [bool]$ex['sent']) {
+        return (New-DaemonTimeoutEnvelope $ReadTimeoutMs $true)
     }
-}
-
-# Read at least one byte from the pipe, but never longer than the caller allows.
-# Returns the byte count, 0 when the helper closed the pipe (protocol failure -> one-shot fallback),
-# or -1 when the deadline passed (helper alive but not answering: a blocked COM call).
-# The read MUST stay async and be waited on in slices: a synchronous $pipe.Read blocks for as long
-# as WPS keeps a modal dialog open, i.e. until the user closes it - "the tool hangs forever".
-# TimeoutMs <= 0 means "no bound" (the pre-v1.34 behaviour), used only by internal callers that
-# deliberately want to wait.
-function Read-PipeBounded {
-    param($Pipe, [byte[]]$Buffer, [int]$Offset, [int]$Count, $Watch, [int]$TimeoutMs)
-    $task = $Pipe.ReadAsync($Buffer, $Offset, $Count)
-    while ($true) {
-        if ($TimeoutMs -le 0) {
-            try { return $task.Result } catch { return 0 }
-        }
-        $remaining = $TimeoutMs - [int]$Watch.ElapsedMilliseconds
-        if ($remaining -le 0) { return -1 }
-        $slice = [Math]::Min(500, $remaining)
-        try {
-            if ($task.Wait($slice)) { return $task.Result }
-        } catch {
-            return 0
-        }
-    }
+    return $null
 }
 
 # The ok:false envelope a read timeout turns into: the caller prints it as-is and the ordinary
 # "ok:false -> exit 2" rule applies, so a blocked WPS dialog becomes a normal, actionable error.
-function New-DaemonTimeoutEnvelope([int]$TimeoutMs) {
+# UnknownOutcome marks a request that was written before the timeout: it may still execute in WPS.
+function New-DaemonTimeoutEnvelope([int]$TimeoutMs, [bool]$UnknownOutcome = $false) {
     $seconds = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.###}', ($TimeoutMs / 1000.0))
-    $payload = @{
-        ok = $false
-        error = @{
-            code = 'TIMEOUT'
-            message = ('the resident helper did not answer within ' + $seconds + ' s; the COM call is probably blocked by a WPS dialog - close it, then run serve -Action reset')
-        }
+    $err = [ordered]@{
+        code = 'TIMEOUT'
+        message = ('the resident helper did not answer within ' + $seconds + ' s; the COM call is probably blocked by a WPS dialog - close it, then run serve -Action reset')
     }
+    if ($UnknownOutcome) {
+        $err['message'] = ('the resident helper did not answer within ' + $seconds + ' s; the request may have been received and its outcome is unknown - wait for WPS to recover, then verify the target area or diff before retrying (close a blocking dialog, then run serve -Action reset)')
+        $err['outcome'] = 'unknown'
+    }
+    $payload = [ordered]@{ ok = $false; error = $err }
     return ($payload | ConvertTo-Json -Depth 6 -Compress)
-}
-
-function Test-WocHelperAlive([string]$ExePath) {
-    if (-not $ExePath) { return $false }
-    # Match the EXECUTABLE PATH, like serve -Action reset does: the image name (EtHelper.exe) is
-    # shared by every cached build and by other sessions, so a name match would report someone
-    # else's helper as ours.
-    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
-        $procPath = $null
-        try { $procPath = $proc.Path } catch { }
-        if ($procPath -and $procPath -eq $ExePath) { return $true }
-    }
-    return $false
 }
 
 # The ok:false envelope for "a helper of this build is running but did not answer": the call ends
@@ -200,15 +145,33 @@ function New-DaemonBusyEnvelope {
 function Start-Daemon([string]$exePath2) {
     if ($env:WOC_NO_DAEMON -eq '1') { return $false }
     $probe = '{"cmd":"ping"}'
-    if ($null -ne (Invoke-Daemon $probe 300 1000)) { return $true }
+    $script:wocLastDaemonStatus = $null
+    $first = Invoke-Daemon $probe 300 1000
+    if ($null -ne $first) {
+        if (-not (Test-JsonOkFalse $first)) { return $true }
+        return $false
+    }
+    $st = $script:wocLastDaemonStatus
+    if ($null -ne $st -and [bool]$st['sent']) { return $false }
+    if ($null -ne $st -and [bool]$st['timedOut'] -and (Test-WocPipeNameExists $script:daemonPipe)) { return $false }
+    if (Test-WocHelperAlive $exePath2) { return $false }
+    if (-not $exePath2 -or -not (Test-Path -LiteralPath $exePath2)) { return $false }
     try {
         Start-Process -FilePath $exePath2 -ArgumentList @('--serve', $script:daemonPipe) -WindowStyle Hidden | Out-Null
     } catch {
         return $false
     }
+    $startup = [System.Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt 50; $i++) {
-        Start-Sleep -Milliseconds 100
-        if ($null -ne (Invoke-Daemon $probe 300 1000)) { return $true }
+        $left = 5000 - [int]$startup.ElapsedMilliseconds
+        if ($left -le 0) { break }
+        Start-Sleep -Milliseconds ([Math]::Min(100, $left))
+        $left = 5000 - [int]$startup.ElapsedMilliseconds
+        if ($left -le 0) { break }
+        $budget = [Math]::Min(1000, $left)
+        $script:wocLastDaemonStatus = $null
+        $resp = Invoke-Daemon $probe ([Math]::Min(300, $budget)) $budget
+        if ($null -ne $resp -and -not (Test-JsonOkFalse $resp)) { return $true }
     }
     return $false
 }
@@ -281,7 +244,7 @@ function Initialize-WocHelper {
 # went); a batch where EVERY op failed is ok:false and exits 2, so a caller that only checks the
 # envelope cannot mistake "the daemon is gone / the docs are missing" for success.
 function Invoke-WocBatchCli {
-    param([string]$Ops, [string]$ExePath)
+    param([string]$Ops, [string]$ExePath, [switch]$StopOnError, [int]$TimeoutSec = 180)
     if (-not $Ops) { Write-Error-Json 'BAD_ARGS' 'batch needs -Ops <ops.json> (an object with an ops array)' }
     $opsPath = Resolve-FullPath $Ops
     if (-not (Test-Path -LiteralPath $opsPath)) { Write-Error-Json 'BAD_ARGS' ('ops file not found: ' + $opsPath) }
@@ -294,7 +257,9 @@ function Invoke-WocBatchCli {
         $wocCommonPath = Join-Path $PSScriptRoot 'woc-common.ps1'
         if (Test-Path -LiteralPath $wocCommonPath) { . $wocCommonPath }
     }
-    $batchResult = Invoke-WocBatch -PipeName $script:daemonPipe -ExePath $ExePath -Ops $opList
+    $validation = Test-WocBatchOps $opList
+    if ($validation) { Write-Error-Json 'BAD_ARGS' $validation }
+    $batchResult = Invoke-WocBatch -PipeName $script:daemonPipe -ExePath $ExePath -Ops $opList -StopOnError:$StopOnError -TimeoutSec $TimeoutSec
     [Console]::Out.Write(($batchResult | ConvertTo-Json -Depth 12 -Compress))
     if (-not [bool]$batchResult['ok']) { exit 2 }
     exit 0
@@ -317,8 +282,26 @@ function Invoke-WocBatchCli {
 function Invoke-WocDaemonFirst {
     param([string]$Command, [string]$Json, [int]$TimeoutSec = 180, [string]$ExePath = '')
     if ($Command -eq 'serve' -or $env:WOC_NO_DAEMON -eq '1') { return $null }
+    $script:wocLastDaemonStatus = $null
     $daemonText = Invoke-Daemon $Json 900 ($TimeoutSec * 1000)
+    $st = $script:wocLastDaemonStatus
     if ($null -eq $daemonText) {
+        if ($null -ne $st -and [bool]$st['sent']) {
+            # The request may already have reached the helper: never fall back to one-shot,
+            # because that would repeat a write whose outcome is unknown.
+            $alive = Test-WocHelperAlive $ExePath
+            $code = if ($alive) { 'DAEMON_BUSY' } else { 'NO_DAEMON' }
+            $payload = [ordered]@{
+                ok = $false
+                error = [ordered]@{
+                    code = $code
+                    message = 'the connection to the resident helper closed after the request was sent; the request may have been received and its outcome is unknown - wait for WPS to recover, then verify the target area or diff before retrying'
+                    outcome = 'unknown'
+                }
+            }
+            [Console]::Out.Write(($payload | ConvertTo-Json -Depth 6 -Compress))
+            exit 2
+        }
         if (Test-WocHelperAlive $ExePath) {
             [Console]::Out.Write((New-DaemonBusyEnvelope))
             exit 2
@@ -350,11 +333,11 @@ function Invoke-WocOneShot {
     if (-not $p.WaitForExit($TimeoutSec * 1000)) {
         try { $p.Kill() } catch { }
         Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
-        Write-Error-Json 'TIMEOUT' ('The helper did not answer within ' + $TimeoutSec + ' s. WPS may be showing a dialog; close it and try again.')
+        Write-Error-Json 'TIMEOUT' ('The helper did not answer within ' + $TimeoutSec + ' s; the request may have been received and its outcome is unknown - wait for WPS to recover, then verify the target area or diff before retrying (close a blocking dialog, then try again).') -OutcomeUnknown
     }
     if (-not (Test-Path -LiteralPath $responsePath)) {
         Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
-        Write-Error-Json 'INTERNAL' ('The helper exited (code ' + $p.ExitCode + ') without writing a response.')
+        Write-Error-Json 'INTERNAL' ('The helper exited (code ' + $p.ExitCode + ') without writing a response; the request may have been received and its outcome is unknown - wait for WPS to recover, then verify the target area or diff before retrying.') -OutcomeUnknown
     }
     $text = [System.IO.File]::ReadAllText($responsePath, [System.Text.Encoding]::UTF8)
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
@@ -384,7 +367,8 @@ function Invoke-WocServe {
         exit 0
     }
     if ($act -eq 'status') {
-        $alive = ($null -ne (Invoke-Daemon '{"cmd":"ping"}' 300 5000))
+        $statusResp = Invoke-Daemon '{"cmd":"ping"}' 300 5000
+        $alive = ($null -ne $statusResp -and -not (Test-JsonOkFalse $statusResp))
         $payload = @{ ok = $true; cmd = 'serve'; result = @{ action = 'status'; running = $alive; pipe = $script:daemonPipe } }
         [Console]::Out.Write(($payload | ConvertTo-Json -Depth 6 -Compress))
         exit 0

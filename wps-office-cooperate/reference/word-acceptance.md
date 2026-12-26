@@ -1,5 +1,7 @@
 # 验收记录（v0.1 – v1.11）
 
+> **历史记录说明（2026-12 文档修订）**：以下保留当时版本的验收结果，不作为当前调用示例。当前统一口径见 [SKILL.md](../SKILL.md) 与 [word.md](word.md)：`finish -Doc <路径>` 保持文档打开且不回退到活动稿；`close` 的未保存关闭仅用明确 `-Save` 或 `-Discard`；用户关闭文档后统一返回 `DOC_CLOSED`，不静默重开（旧记录中的 `reopened` 已废弃）；写批次用 `batch -StopOnError`；常规流程不用 `quit`；加密限制仅在已确认环境或明确返回时说明。
+
 > 每个版本发布前在这里记一笔：跑了什么、用什么判据判定通过。回归时按本表逐条复跑。
 > 语料与脚本在开发目录 `tests/`（不随分发包发布）：`report-300.docx`（306 段合成报告）+ `make_corpus.py` / `make_edits.py` / `run_acceptance.ps1` / `validate.py`。
 
@@ -90,6 +92,8 @@
 ## v0.8.1（2026-10-25）：文档被用户关闭的可感知性
 
 问题：用户在 WPS 里关掉文档后，下一条命令会**静默重开**继续干活——agent 无感，且"未保存关闭"会丢改动。
+
+> 历史行为说明：本节记录的是当时的“静默重开”方案；当前统一口径已改为三端返回 `DOC_CLOSED`、不静默重开，只有显式 `open -Doc` 才继续（见 [SKILL.md](../SKILL.md) 与 [word.md](word.md)）。
 
 - `RequireDoc` 重开路径置 `_reopened` 标志，Main 把 `reopened: true` + `reopenedHint` 写进**result 层**（与 changedOutside 同层；首版误写到顶层是 bug）；重开改为**不弹窗**（`OpenPath(show:false)`），不再吓用户。
 - `unsavedAtClose: true`：重开时交叉核对本地账本（State），上次记录为"未保存"才报——**真丢失预警**，提示先 `diff` 对账再动手。
@@ -231,7 +235,7 @@ Behaviour: `open` tags the caption automatically (`-NoHint` opts out) and return
 `hint:{tag,caption,captionSet}`; the default marker is `[AI]`, and a read-only document/tab is
 marked `[AI read-only]` instead (writes would fail READONLY anyway); `hint` refreshes the
 channels (`-Text` message, `-HintTag` marker, `-Bar` status-bar-only text, `-Quiet` silent
-refresh, `-Clear` undo); `finish` (with or without -Doc, falling back to the active document)
+refresh, `-Clear` undo); `finish` (historical: with or without -Doc, falling back to the active document; current rule: `finish -Doc <path>` required, keeps document open, no fallback to active document)
 and `close` restore caption/status bar (`hintCleared` in the response); `save -As` re-tags with
 the new file name; `status` exposes `caption` + `hinted` per document.
 

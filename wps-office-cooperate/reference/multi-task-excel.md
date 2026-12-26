@@ -75,8 +75,8 @@
 # ③ 排序并生成可执行批（-Doc 给绝对路径；-BatchOps 生成 batch-ops.json）
 & <skill>\scripts\tasks-excel.ps1 plan -Merged <work>\merged.json -Out <work> -Doc <绝对路径> -BatchOps
 
-# ④ 提交（一次进程启动）
-& <skill>\scripts\excel.ps1 batch -Ops <work>\batch-ops.json
+# ④ 提交（一次进程启动；写批次必须加 -StopOnError）
+& <skill>\scripts\woc.ps1 excel batch -Ops <work>\batch-ops.json -StopOnError
 ```
 
 **merge 的判定**
@@ -100,7 +100,8 @@ snapshot → batch(write, format, comment) → calc → diff -Since last → ren
 
 - **写前 `snapshot`**：Excel 没有修订层，这是唯一可靠的后悔药；`write` 自己也会落 pre-batch 快照，但跨阶段的整批回滚要靠手动的这一份。
 - `diff` 会列出每个变化格（before→after、公式联动），用它核对"计划内的格变了、计划外没变"。
-- 写/格式失败时 `write` 批是原子的（整批一条不改）；`batch` **不跨 op 回滚**——上一 op 成功、下一 op 失败时，前面的已生效，务必用 `diff` 对账。
+- 写/格式失败时 `write` 批是原子的（整批一条不改）；通用 `batch` **不跨 op 回滚**。技能内写批次必须加 `-StopOnError`：首个失败后保留已成功项、其余 `skipped`、顶层 `ok:false`、退出码 2，并增加 `skippedCount`；逐项核对 `ops[].ok`/`failedCount` 并回读，失败/超时/断连后停止后续写入，不盲目重发。
+- 恢复/回滚按 [excel.md](excel.md) 的冲突规则：日志归属不明、当前值与写入前/写后证据不符或人工继续修改时暂停并报告，禁止整块覆盖；不要把 `save`/`close`/`quit` 放进编辑批次。
 
 ---
 
@@ -135,3 +136,4 @@ snapshot → batch(write, format, comment) → calc → diff -Since last → ren
 - [ ] `diff` 的 cells 与计划一致（计划外无变化）
 - [ ] 结构操作单独跑过并重读过
 - [ ] 未 `save` 前先 `render`/`read` 核对
+- [ ] 完成后 `finish -Doc <路径>` 留窗（不保存不关闭）；只有用户明确要求才关闭，未保存关闭仅 `-Save` 或 `-Discard`

@@ -280,7 +280,7 @@ def main():
           (before.get("comments"), after.get("comments")))
     print("    pages=%s paragraphs=%s revisions=%s comments=%s"
           % (after.get("pages"), after.get("paragraphs"), after.get("revisions"), after.get("comments")))
-    word("close", doc)
+    word("close", doc, Discard=True)
 
     # ---------------------------------------------------------------- A2 dry run
     print("== A2  normalize -DryRun ==")
@@ -301,7 +301,7 @@ def main():
           all((t["caption"].get("needsHuman") == "wps-section-start") if not t["caption"].get("wouldMove")
               else bool(t["caption"].get("method")) for t in dry["tables"] if t.get("caption")),
           [t.get("caption") for t in dry["tables"] if t.get("caption")])
-    word("close", doc)
+    word("close", doc, Discard=True)
 
     if SKIP_EDIT:
         print("\n--skip-edit: end-to-end writes skipped")
@@ -422,7 +422,7 @@ def main():
     rendered = word("render", doc, Table=caption_rows[0], Out=out, Width=900)
     check("A9 render -Table renders only the affected pages",
           isinstance(rendered.get("files"), list) and 1 <= len(rendered["files"]) <= 4, rendered.get("files"))
-    word("close", doc)
+    word("close", doc, Discard=True)
 
     # ---------------------------------------------------------------- A8 isolation
     print("== A8  per-table isolation ==")
@@ -447,7 +447,7 @@ def main():
     t5 = [t for t in after_fail["tables"] if t["table"] == 5][0]
     check("A8 the broken table was left untouched (still without thick borders)",
           "bordersNotThick" in t5.get("risks", []), t5.get("risks"))
-    word("close", doc)
+    word("close", doc, Discard=True)
 
     # ---------------------------------------------------------------- A9 old commands
     print("== A9  regression: the old table commands ==")
@@ -465,7 +465,7 @@ def main():
     out = os.path.join(WORKDIR, "reg-png")
     page = word("render", doc, Page=1, Out=out, Width=700)
     check("A9 render still answers", len(page.get("files") or []) == 1, page.get("files"))
-    word("close", doc)
+    word("close", doc, Discard=True)
     return finish()
 
 

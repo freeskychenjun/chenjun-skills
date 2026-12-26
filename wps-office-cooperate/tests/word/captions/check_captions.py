@@ -239,7 +239,7 @@ def main():
 
     # ---------------------------------------------------------------- cleanup
     print("== close ==")
-    word("close", doc)
+    word("close", doc, Discard=True)
     print("\n%d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1
 

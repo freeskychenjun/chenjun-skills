@@ -35,11 +35,11 @@ function Run([string]$ps1, [string[]]$argsList) {
     return [pscustomobject]@{ ok = $false; error = @{ code = 'EMPTY'; message = '' } }
 }
 $tool = 'scripts\tasks-ppt.ps1'
+$doc = Join-Path $work 'deck.pptx'
 
 try {
-    $doc = Join-Path $work 'deck.pptx'
-    $null = Run 'scripts\ppt.ps1' @('close', '-Doc', $doc)
-    Check ([bool](Run 'scripts\ppt.ps1' @('open', '-Doc', $doc, '-NoHint')).ok) 'new deck created'
+    $null = Run 'scripts\ppt.ps1' @('close', '-Doc', $doc, '-Discard')
+    Check ([bool](Run 'scripts\ppt.ps1' @('open', '-Doc', $doc, '-Create', '-NoHint')).ok) 'new deck created'
     foreach ($t in @('T1', 'T2', 'T3')) {
         Check ([bool](Run 'scripts\ppt.ps1' @('slide', '-Action', 'add', '-Doc', $doc, '-Preset', 'title', '-Title', $t, '-Subtitle', 'sub')).ok) ('slide ' + $t + ' added')
     }
@@ -99,14 +99,14 @@ try {
     else { Check $false 'read-back after batch' }
     Check ([bool](Run 'scripts\ppt.ps1' @('diff', '-Doc', $doc, '-Since', 'pre')).ok) 'diff after batch'
 
-    $null = Run 'scripts\ppt.ps1' @('close', '-Doc', $doc)
+    $null = Run 'scripts\ppt.ps1' @('close', '-Doc', $doc, '-Discard')
 }
 catch {
     [void]$fails.Add('exception: ' + $_.Exception.Message)
     Write-Output ('FAIL exception: ' + $_.Exception.Message)
 }
 finally {
-    try { $null = Run 'scripts\ppt.ps1' @('quit') } catch { }
+    try { $null = Run 'scripts\ppt.ps1' @('close', '-Doc', $doc, '-Discard') } catch { }
     try { Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue } catch { }
 }
 

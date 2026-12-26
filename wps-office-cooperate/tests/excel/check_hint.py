@@ -62,7 +62,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
 
     ok = True
@@ -95,7 +95,7 @@ def main():
     r = run("hint", "-Doc", str(COPY), "-Clear", "-Quiet")["result"]
     ok &= check("caption back to file name", r.get("caption") == COPY.name, r)
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
 

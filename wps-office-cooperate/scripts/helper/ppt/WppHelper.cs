@@ -651,16 +651,17 @@ internal static partial class Program
         return null;
     }
 
-    private static dynamic RequirePres(Bag a, bool create)
+    private static dynamic RequirePres(Bag a, bool allowExisting)
     {
-        return RequirePres(a, create, false);
+        return RequirePres(a, allowExisting, false);
     }
 
     /// <summary>reopen=true is the `open` command: an explicit open must be able to
     /// bring back a deck the helper remembered and the user closed afterwards (the
     /// DOC_CLOSED guard exists to stop *silent* re-creation in the middle of a batch,
-    /// not to block a deliberate reopen).</summary>
-    private static dynamic RequirePres(Bag a, bool create, bool reopen)
+    /// not to block a deliberate reopen). A presentation path that does not exist is
+    /// never created here: only `open -Create` may create a new deck.</summary>
+    private static dynamic RequirePres(Bag a, bool allowExisting, bool reopen)
     {
         string path = a.Need("doc");
         string full = FullPathOf(path);
@@ -671,8 +672,13 @@ internal static partial class Program
                 "The presentation " + full + " was attached by this skill earlier but is no longer open"
                 + " - it was probably closed by the user just now (any unsaved changes were lost with it)."
                 + " Do not keep working silently: if the user wants to continue, reopen it explicitly with open -Doc.");
-        if (!create) throw new Fail("NOT_OPEN", "The presentation is not open in WPS Presentation: " + full + ". Call open first.");
-        dynamic opened = OpenPath(full, a.Flag("show", true), a.Flag("readOnly", false));
+        if (!allowExisting)
+            throw new Fail("NOT_OPEN", "The presentation is not open in WPS Presentation: " + full + ". Call open first.");
+        if (!File.Exists(full))
+            throw new Fail("NOT_FOUND", "The presentation does not exist: " + full
+                + ". Nothing was created. If (and only if) the user asked for a NEW deck, call open -Doc with -Create;"
+                + " otherwise check the path with status.");
+        dynamic opened = OpenPath(full, a.Flag("show", true), a.Flag("readOnly", false), false);
         MarkerSet(full);
         return opened;
     }
@@ -738,23 +744,38 @@ internal static partial class Program
         finally { if (g != null) g.Dispose(); }
     }
 
-    private static dynamic OpenPath(string full, bool show, bool readOnly)
+    private static dynamic OpenPath(string full, bool show, bool readOnly, bool allowCreate)
     {
         dynamic app;
         dynamic p;
         if (!File.Exists(full))
         {
-            // PowerPoint's most common task is a NEW deck: opening a missing path creates one
-            // (unnamed in memory; the first save -As/<path> gives it that identity).
+            if (!allowCreate)
+                throw new Fail("NOT_FOUND", "The presentation does not exist: " + full
+                    + ". Nothing was created; pass -Create only when the user asked for a NEW deck.");
+            if (readOnly)
+                throw new Fail("BAD_ARGS", "open -Create cannot be combined with -ReadOnly");
+            if (Directory.Exists(full))
+                throw new Fail("BAD_ARGS", "The path is a directory, not a presentation file: " + full);
+            // Explicit -Create is the only path that makes a new presentation. Re-check inside
+            // the helper immediately before creating so a file that appeared after any wrapper
+            // check is never overwritten or taken over.
             app = App(true, show);
             try { p = ComRetry(() => app.Presentations.Add(show ? -1 : 0)); }
             catch (Exception e) { throw new Fail("COM_ERROR", "could not create a new presentation: " + Clean(e.Message)); }
-            // Save immediately: an unnamed deck has FullName "演示文稿N" and could never be
-            // found again by later commands (each command is a fresh helper process).
             try
             {
+                if (File.Exists(full))
+                    throw new Fail("FILE_EXISTS", "The file appeared before it could be created: " + full + " - refusing to overwrite it.");
+                if (Directory.Exists(full))
+                    throw new Fail("BAD_ARGS", "The path is a directory, not a presentation file: " + full);
                 Directory.CreateDirectory(Path.GetDirectoryName(full));
                 ComRetry(() => { p.SaveAs(full, 24); return 0; }); // ppSaveAsOpenXMLPresentation
+            }
+            catch (Fail)
+            {
+                try { p.Close(); } catch (Exception) { }
+                throw;
             }
             catch (Exception e)
             {
@@ -763,6 +784,9 @@ internal static partial class Program
             }
             return p;
         }
+        if (allowCreate)
+            throw new Fail("FILE_EXISTS", "The file already exists: " + full
+                + " - -Create refuses to overwrite or take over an existing presentation. Omit -Create to open it.");
         app = App(true, show);
         try { p = app.Presentations.Open(full, readOnly ? -1 : 0, 0, show ? -1 : 0); }
         catch (COMException e)
@@ -1267,10 +1291,33 @@ internal static partial class Program
     private static object OpenPres(Bag a)
     {
         string full = FullPathOf(a.Need("doc"));
+        bool create = a.Flag("create", false);
+        bool readOnly = a.Flag("readOnly", false);
+        bool show = a.Flag("show", true);
         bool existed = FindOpen(full) != null;
         bool fileExisted = File.Exists(full);
-        dynamic p = RequirePres(a, true, true);
-        if (a.Flag("show", true))
+        if (create)
+        {
+            if (readOnly) throw new Fail("BAD_ARGS", "open -Create cannot be combined with -ReadOnly");
+            if (existed)
+                throw new Fail("ALREADY_OPEN", "The presentation is already open: " + full
+                    + " - -Create only makes a new file and will not replace or take over an open deck.");
+            if (fileExisted)
+                throw new Fail("FILE_EXISTS", "The file already exists: " + full
+                    + " - -Create refuses to overwrite or take over an existing presentation. Omit -Create to open it.");
+            if (Directory.Exists(full))
+                throw new Fail("BAD_ARGS", "The path is a directory, not a presentation file: " + full);
+        }
+        else if (!existed && !fileExisted)
+        {
+            throw new Fail("NOT_FOUND", "The presentation does not exist: " + full
+                + ". Nothing was created. If (and only if) the user asked for a NEW deck, pass -Create;"
+                + " otherwise check the path with status.");
+        }
+        dynamic p = existed ? FindOpen(full) : null;
+        if (p == null) p = OpenPath(full, show, readOnly, create);
+        MarkerSet(full);
+        if (show)
         {
             // An earlier hidden / window-less open leaves the user staring at nothing while we edit.
             try { dynamic app = App(false, false); if (app != null) app.Visible = true; } catch (Exception) { }
@@ -1293,13 +1340,9 @@ internal static partial class Program
         double w = Convert.ToDouble(TryGet(() => (object)p.PageSetup.SlideWidth, (object)960.0), CultureInfo.InvariantCulture);
         double h = Convert.ToDouble(TryGet(() => (object)p.PageSetup.SlideHeight, (object)540.0), CultureInfo.InvariantCulture);
         r["slideSize"] = new Dictionary<string, object> { { "w", Math.Round(w, 1) }, { "h", Math.Round(h, 1) }, { "ratio", Math.Round(w / h, 3) } };
-        r["how"] = existed ? "reused" : (fileExisted ? "opened" : "created");
-        // Opening a path that does not exist creates a deck (that is how "make a new deck" works on
-        // this side), but a typo then leaves a junk file behind and the old response looked exactly
-        // like a normal open. Say it out loud (reported 2026-11-02: an unescaped Windows path created
-        // "C:\UsersAdministratorDesktop新建 PPTX 演示文稿.pptx").
-        if (!fileExisted && !existed)
-            r["note"] = "the path did not exist, so a NEW deck was created and saved there - check the path if you expected an existing file";
+        r["how"] = existed ? "reused" : (create ? "created" : "opened");
+        if (create)
+            r["note"] = "a NEW presentation was created because -Create was passed; existing files are never overwritten";
         return r;
     }
 
@@ -3630,6 +3673,339 @@ internal static partial class Program
 
     // ------------------------------------------------------------ restore (text level)
 
+    private sealed class SnapShapeInfo
+    {
+        public int Index;
+        public string Id = "";
+        public string Name = "";
+        public string Text = "";
+        public int Ph;
+        public string Where = "";
+        public string Path = "";
+        public dynamic LiveShape;
+    }
+
+    private sealed class SnapSlideInfo
+    {
+        public int Index;
+        public string Id = "";
+        public string Key = "";
+        public List<SnapShapeInfo> Shapes = new List<SnapShapeInfo>();
+    }
+
+    private sealed class SlideIdentityInfo
+    {
+        public int Index;
+        public string Id = "";
+        public string Key = "";
+    }
+
+    private sealed class RestoreTextPlan
+    {
+        public dynamic Shape;
+        public string Want = "";
+        public string Now = "";
+        public int Slide;
+        public string ShapeName = "";
+    }
+
+    private static string NormalizeIdentityId(string s)
+    {
+        if (s == null) return "";
+        s = s.Trim();
+        if (s.Length == 0 || s == "0") return "";
+        return s;
+    }
+
+    private static string ShapeIdOf(dynamic sh)
+    {
+        object v = TryGet(() => (object)sh.Id, null);
+        if (v == null) v = TryGet(() => (object)sh.ShapeId, null);
+        if (v == null) return "";
+        return NormalizeIdentityId(Convert.ToString(v, CultureInfo.InvariantCulture));
+    }
+
+    private static string SlideIdOf(dynamic sl)
+    {
+        object v = TryGet(() => (object)sl.SlideID, null);
+        if (v == null) v = TryGet(() => (object)sl.SlideId, null);
+        if (v == null) return "";
+        return NormalizeIdentityId(Convert.ToString(v, CultureInfo.InvariantCulture));
+    }
+
+    private static bool IdEquals(string a, string b)
+    {
+        return a != null && b != null && a.Length > 0 && b.Length > 0
+            && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool PathEquals(string a, string b)
+    {
+        if (a == null || b == null || a.Length == 0 || b.Length == 0) return false;
+        return string.Equals(FullPathOf(a), FullPathOf(b), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string SlideKeyFromSnapShapes(List<SnapShapeInfo> shapes)
+    {
+        string title = null, first = null;
+        foreach (SnapShapeInfo sh in shapes)
+        {
+            string key = NormalizePageKey(sh.Text);
+            if (key.Length == 0) continue;
+            if (title == null && (sh.Ph == 1 || sh.Ph == 3 || IsTitleShapeName(sh.Name))) title = key;
+            if (first == null) first = key;
+        }
+        if (title != null) return title;
+        return first != null ? first : "";
+    }
+
+    private static List<SnapSlideInfo> CollectLiveSlides(dynamic p)
+    {
+        List<SnapSlideInfo> list = new List<SnapSlideInfo>();
+        int n = 0;
+        try { n = (int)p.Slides.Count; }
+        catch (Exception) { n = 0; }
+        for (int k = 1; k <= n; k++)
+        {
+            dynamic s = null;
+            try { s = p.Slides.Item(k); }
+            catch (Exception) { continue; }
+            SnapSlideInfo si = new SnapSlideInfo();
+            si.Index = k;
+            si.Id = SlideIdOf(s);
+            int sc = 0;
+            try { sc = (int)s.Shapes.Count; }
+            catch (Exception) { sc = 0; }
+            for (int j = 1; j <= sc; j++)
+            {
+                dynamic sh = null;
+                try { sh = s.Shapes.Item(j); }
+                catch (Exception) { continue; }
+                string nm = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
+                if (IsTakeoverMark(nm)) continue;
+                SnapShapeInfo x = new SnapShapeInfo();
+                x.Index = j;
+                x.Id = ShapeIdOf(sh);
+                x.Name = nm;
+                x.Text = ShapeText(sh);
+                x.Ph = PlaceholderTypeOf(sh);
+                x.LiveShape = sh;
+                si.Shapes.Add(x);
+            }
+            si.Key = SlideKeyFromSnapShapes(si.Shapes);
+            list.Add(si);
+        }
+        return list;
+    }
+
+    private static List<SnapSlideInfo> ParsePlainSnapshot(Bag snap)
+    {
+        List<SnapSlideInfo> list = new List<SnapSlideInfo>();
+        List<object> raw = snap.List("slides");
+        List<object> ids = snap.Has("slideIds") ? snap.List("slideIds") : null;
+        for (int i = 0; i < raw.Count; i++)
+        {
+            SnapSlideInfo si = new SnapSlideInfo();
+            si.Index = i + 1;
+            if (ids != null && i < ids.Count && ids[i] != null)
+                si.Id = NormalizeIdentityId(Convert.ToString(ids[i], CultureInfo.InvariantCulture));
+            List<object> row = raw[i] as List<object>;
+            if (row == null)
+                throw new Fail("BAD_ARGS", "snapshot slide " + (i + 1) + " is not a shape list");
+            foreach (object so in row)
+            {
+                Dictionary<string, object> d = so as Dictionary<string, object>;
+                if (d == null) continue;
+                SnapShapeInfo sh = new SnapShapeInfo();
+                sh.Index = si.Shapes.Count + 1;
+                object v = null;
+                if (d.TryGetValue("name", out v) && v != null)
+                    sh.Name = Convert.ToString(v, CultureInfo.InvariantCulture);
+                if (d.TryGetValue("text", out v) && v != null)
+                    sh.Text = Convert.ToString(v, CultureInfo.InvariantCulture);
+                if (d.TryGetValue("ph", out v) && v != null)
+                {
+                    try { sh.Ph = Convert.ToInt32(v, CultureInfo.InvariantCulture); } catch (Exception) { sh.Ph = 0; }
+                }
+                if (d.TryGetValue("id", out v) && v != null)
+                    sh.Id = NormalizeIdentityId(Convert.ToString(v, CultureInfo.InvariantCulture));
+                si.Shapes.Add(sh);
+            }
+            si.Key = SlideKeyFromSnapShapes(si.Shapes);
+            list.Add(si);
+        }
+        return list;
+    }
+
+    private static List<SlideIdentityInfo> IdentitiesOf(List<SnapSlideInfo> slides)
+    {
+        List<SlideIdentityInfo> list = new List<SlideIdentityInfo>();
+        foreach (SnapSlideInfo s in slides)
+        {
+            SlideIdentityInfo x = new SlideIdentityInfo();
+            x.Index = s.Index;
+            x.Id = s.Id;
+            x.Key = s.Key;
+            list.Add(x);
+        }
+        return list;
+    }
+
+    private static bool HasAnySlideId(List<SnapSlideInfo> slides)
+    {
+        foreach (SnapSlideInfo s in slides) if (s.Id.Length > 0) return true;
+        return false;
+    }
+
+    /// <summary>Resolve one snapshot page to a live page without ever using the page number as
+    /// identity. Stable slide ids win; otherwise a page key that is unique on BOTH sides is the
+    /// only proof accepted - raw slide count alone is never proof.</summary>
+    private static bool ResolveSlideMatch(
+        SlideIdentityInfo snap, List<SlideIdentityInfo> allSnaps, List<SlideIdentityInfo> lives,
+        bool liveHasSlideIds, out SlideIdentityInfo match, out string code, out string detail, out bool missing)
+    {
+        match = null; code = null; detail = null; missing = false;
+        if (snap.Id.Length > 0 && liveHasSlideIds)
+        {
+            List<SlideIdentityInfo> cands = new List<SlideIdentityInfo>();
+            foreach (SlideIdentityInfo l in lives) if (IdEquals(l.Id, snap.Id)) cands.Add(l);
+            if (cands.Count == 1) { match = cands[0]; return true; }
+            if (cands.Count > 1)
+            {
+                code = "AMBIGUOUS_SLIDE_ID";
+                detail = "multiple current slides carry slide id " + snap.Id;
+                return false;
+            }
+            code = "SLIDE_MISSING";
+            detail = "snapshot slide " + snap.Index + " (slide id " + snap.Id + ") is no longer present in the deck";
+            missing = true;
+            return false;
+        }
+        if (snap.Key.Length > 0)
+        {
+            int snapKeyCount = 0;
+            foreach (SlideIdentityInfo s in allSnaps) if (PageKeyEquals(s.Key, snap.Key)) snapKeyCount++;
+            if (snapKeyCount > 1)
+            {
+                code = "AMBIGUOUS_PAGE_KEY";
+                detail = "snapshot has " + snapKeyCount + " slides sharing page key \"" + Clip(snap.Key, 60) + "\" and no stable slide id proves which one is the target";
+                return false;
+            }
+            List<SlideIdentityInfo> cands = new List<SlideIdentityInfo>();
+            foreach (SlideIdentityInfo l in lives) if (PageKeyEquals(l.Key, snap.Key)) cands.Add(l);
+            if (cands.Count == 1) { match = cands[0]; return true; }
+            if (cands.Count > 1)
+            {
+                code = "AMBIGUOUS_PAGE_KEY";
+                detail = "current deck has " + cands.Count + " slides sharing page key \"" + Clip(snap.Key, 60) + "\" and no stable slide id proves which one is the target";
+                return false;
+            }
+        }
+        code = "UNVERIFIED_SLIDE";
+        detail = "snapshot slide " + snap.Index + " cannot be uniquely matched to a current slide (snapshot id=\""
+            + snap.Id + "\", page key=\"" + Clip(snap.Key, 40) + "\"); page numbers are not used as identity";
+        return false;
+    }
+
+    private static bool ResolveShapeMatch(
+        SnapShapeInfo snap, List<SnapShapeInfo> snapShapes, List<SnapShapeInfo> liveShapes,
+        bool liveHasShapeIds, out SnapShapeInfo match, out string code, out string detail, out bool missing)
+    {
+        match = null; code = null; detail = null; missing = false;
+        if (snap.Id.Length > 0 && liveHasShapeIds)
+        {
+            List<SnapShapeInfo> cands = new List<SnapShapeInfo>();
+            foreach (SnapShapeInfo l in liveShapes) if (IdEquals(l.Id, snap.Id)) cands.Add(l);
+            if (cands.Count == 1) { match = cands[0]; return true; }
+            if (cands.Count > 1)
+            {
+                code = "AMBIGUOUS_SHAPE_ID";
+                detail = "multiple current shapes carry shape id " + snap.Id;
+                return false;
+            }
+            code = "SHAPE_MISSING";
+            detail = "shape \"" + snap.Name + "\" (id " + snap.Id + ") is no longer present on the matched slide";
+            missing = true;
+            return false;
+        }
+        if (snap.Name.Length == 0)
+        {
+            code = "UNVERIFIED_SHAPE";
+            detail = "snapshot shape has no stable id and no name; cannot verify which shape to restore";
+            return false;
+        }
+        int snapCount = 0;
+        foreach (SnapShapeInfo s in snapShapes) if (string.Equals(s.Name, snap.Name, StringComparison.OrdinalIgnoreCase)) snapCount++;
+        if (snapCount > 1)
+        {
+            code = "AMBIGUOUS_SHAPE_NAME";
+            detail = "snapshot slide has " + snapCount + " shapes named \"" + snap.Name + "\" and no stable shape id disambiguates them";
+            return false;
+        }
+        List<SnapShapeInfo> matches = new List<SnapShapeInfo>();
+        foreach (SnapShapeInfo l in liveShapes)
+            if (string.Equals(l.Name, snap.Name, StringComparison.OrdinalIgnoreCase)) matches.Add(l);
+        if (matches.Count == 1) { match = matches[0]; return true; }
+        if (matches.Count > 1)
+        {
+            code = "AMBIGUOUS_SHAPE_NAME";
+            detail = "current slide has " + matches.Count + " shapes named \"" + snap.Name + "\" and no stable shape id disambiguates them";
+            return false;
+        }
+        code = "SHAPE_MISSING";
+        detail = "shape \"" + snap.Name + "\" is no longer present on the matched slide";
+        missing = true;
+        return false;
+    }
+
+    private static Dictionary<string, object> RestoreConflict(string code, string detail, int snapshotSlide, string shape)
+    {
+        Dictionary<string, object> c = new Dictionary<string, object>();
+        c["code"] = code;
+        c["reason"] = detail;
+        c["slide"] = snapshotSlide;
+        c["slideBefore"] = snapshotSlide;
+        if (shape != null && shape.Length > 0) c["shape"] = shape;
+        return c;
+    }
+
+    private static void RequireSnapshotDocument(Bag snap, string snapPath, dynamic p, bool slotSnapshot)
+    {
+        string curFull = "";
+        try { curFull = FullPathOf(Convert.ToString(TryGet(() => (object)p.FullName, ""), CultureInfo.InvariantCulture)); }
+        catch (Exception) { curFull = ""; }
+        string snapFull = snap.Str("docPath", null);
+        if (snapFull != null && snapFull.Trim().Length > 0)
+        {
+            if (!PathEquals(snapFull, curFull))
+                throw new Fail("DOC_MISMATCH", "snapshot belongs to " + snapFull + ", not " + curFull + "; nothing was written");
+            return;
+        }
+        string snapKey = snap.Str("docKey", null);
+        if (snapKey != null && snapKey.Trim().Length > 0)
+        {
+            if (!string.Equals(snapKey.Trim(), DocKey(curFull), StringComparison.OrdinalIgnoreCase))
+                throw new Fail("DOC_MISMATCH", "snapshot document key does not match " + curFull + "; nothing was written");
+            return;
+        }
+        string curName = Convert.ToString(TryGet(() => (object)p.Name, ""), CultureInfo.InvariantCulture);
+        if (slotSnapshot)
+        {
+            string legacyDoc = snap.Str("doc", null);
+            if (legacyDoc != null && legacyDoc.Trim().Length > 0 && !string.Equals(legacyDoc.Trim(), curName, StringComparison.OrdinalIgnoreCase))
+                throw new Fail("DOC_MISMATCH", "snapshot was taken from presentation \"" + legacyDoc + "\", not \"" + curName + "\"; nothing was written");
+        }
+        string snapDir = "";
+        try { snapDir = Path.GetDirectoryName(FullPathOf(snapPath)); }
+        catch (Exception) { snapDir = ""; }
+        string ownDir = "";
+        try { ownDir = SnapDirOf(p); }
+        catch (Exception) { ownDir = ""; }
+        if (snapDir.Length > 0 && ownDir.Length > 0 && PathEquals(snapDir, ownDir)) return;
+        throw new Fail("DOC_UNVERIFIED", "snapshot " + snapPath
+            + " has no full document identity and is not in this deck's snapshot folder; refusing restore (take a fresh snapshot)");
+    }
+
     private static object RestoreCmd(Bag a)
     {
         dynamic p = RequirePres(a, true);
@@ -3642,11 +4018,21 @@ internal static partial class Program
         }
         if (!File.Exists(path)) throw new Fail("BAD_ARGS", "snapshot not found: " + path + ". Take snapshot first (or pass -Since <file>).");
         Bag snap = new Bag(Json.Parse(File.ReadAllText(path, Encoding.UTF8)));
+        bool slotSnap = snap.Has("cells");
+        RequireSnapshotDocument(snap, path, p, slotSnap);
         // `replace` writes a richer snapshot (groups, table cells, notes, header/footer);
-        // it restores through the same slot walker that produced it.
-        if (snap.Has("cells")) return RestoreSlots(p, snap, a.Str("shapes", null), path);
-        List<object> before = snap.List("slides");
-        string only = a.Str("shapes", null);
+        // it restores through the same verified slot walker that produced it.
+        if (slotSnap) return RestoreSlots(p, snap, a.Str("shapes", null), path);
+        return RestorePlain(p, snap, a.Str("shapes", null), path);
+    }
+
+    private static object RestorePlain(dynamic p, Bag snap, string only, string path)
+    {
+        List<SnapSlideInfo> snapSlides = ParsePlainSnapshot(snap);
+        List<SnapSlideInfo> liveSlides = CollectLiveSlides(p);
+        List<SlideIdentityInfo> snapIds = IdentitiesOf(snapSlides);
+        List<SlideIdentityInfo> liveIds = IdentitiesOf(liveSlides);
+        bool liveHasSlideIds = HasAnySlideId(liveSlides);
         HashSet<string> wanted = null;
         if (only != null)
         {
@@ -3654,45 +4040,115 @@ internal static partial class Program
             foreach (string raw in only.Split(',')) if (raw.Trim().Length > 0) wanted.Add(raw.Trim());
         }
 
-        int n = 0;
-        try { n = (int)p.Slides.Count; }
-        catch (Exception) { }
-        int restored = 0, skipped = 0;
-        List<object> details = new List<object>();
-        for (int k = 0; k < Math.Min(before.Count, n); k++)
+        List<object> conflicts = new List<object>();
+        List<RestoreTextPlan> plans = new List<RestoreTextPlan>();
+        Dictionary<int, int> targetUsedBy = new Dictionary<int, int>();
+        int missing = 0;
+        foreach (SnapSlideInfo ss in snapSlides)
         {
-            Dictionary<string, object> snapshotTexts = ShapeTextMap((List<object>)before[k]);
-            dynamic s = p.Slides.Item(k + 1);
-            int count = 0;
-            try { count = (int)s.Shapes.Count; }
-            catch (Exception) { }
-            for (int j = 1; j <= count; j++)
+            SlideIdentityInfo snapRef = new SlideIdentityInfo();
+            snapRef.Index = ss.Index;
+            snapRef.Id = ss.Id;
+            snapRef.Key = ss.Key;
+            SlideIdentityInfo match;
+            string code, detail;
+            bool slideMissing;
+            if (!ResolveSlideMatch(snapRef, snapIds, liveIds, liveHasSlideIds, out match, out code, out detail, out slideMissing))
             {
-                dynamic sh = null;
-                try { sh = s.Shapes.Item(j); }
-                catch (Exception) { continue; }
-                string name = Convert.ToString(TryGet(() => (object)sh.Name, ""), CultureInfo.InvariantCulture);
-                string key = name;
-                if (!snapshotTexts.ContainsKey(key)) continue;
-                if (wanted != null && !wanted.Contains(key) && !wanted.Contains((k + 1) + "!" + key)) continue;
-                string want = Convert.ToString(snapshotTexts[key], CultureInfo.InvariantCulture);
-                string now = ShapeText(sh);
-                if (string.Equals(want, now, StringComparison.Ordinal)) continue;
-                try
-                {
-                    sh.TextFrame.TextRange.Text = want;
-                    restored++;
-                    details.Add(new Dictionary<string, object> { { "slide", k + 1 }, { "shape", name }, { "now", Clip(now, 50) }, { "restored", Clip(want, 50) } });
-                }
-                catch (Exception) { skipped++; }
+                if (slideMissing) { missing++; continue; }
+                conflicts.Add(RestoreConflict(code, detail, ss.Index, ""));
+                continue;
             }
+            if (targetUsedBy.ContainsKey(match.Index))
+            {
+                conflicts.Add(RestoreConflict("DUPLICATE_SLIDE_TARGET",
+                    "snapshot slides " + targetUsedBy[match.Index] + " and " + ss.Index + " both resolve to current slide " + match.Index,
+                    ss.Index, ""));
+                continue;
+            }
+            targetUsedBy[match.Index] = ss.Index;
+            SnapSlideInfo live = liveSlides[match.Index - 1];
+            bool liveHasShapeIds = false;
+            foreach (SnapShapeInfo l in live.Shapes) if (l.Id.Length > 0) { liveHasShapeIds = true; break; }
+            HashSet<int> usedTargets = new HashSet<int>();
+            foreach (SnapShapeInfo ssShape in ss.Shapes)
+            {
+                if (wanted != null)
+                {
+                    // Page-qualified -Shapes entries name the SNAPSHOT page (ss.Index), like
+                    // Replace.cs PlanSlotCells - never the live page after inserts/deletes.
+                    bool picked = wanted.Contains(ssShape.Name)
+                        || wanted.Contains(ss.Index + "!" + ssShape.Name);
+                    if (!picked) continue;
+                }
+                SnapShapeInfo target;
+                string scode, sdetail;
+                bool shapeMissing;
+                if (!ResolveShapeMatch(ssShape, ss.Shapes, live.Shapes, liveHasShapeIds, out target, out scode, out sdetail, out shapeMissing))
+                {
+                    if (shapeMissing) { missing++; continue; }
+                    conflicts.Add(RestoreConflict(scode, sdetail, ss.Index, ssShape.Name));
+                    continue;
+                }
+                int targetIndex = live.Shapes.IndexOf(target);
+                if (usedTargets.Contains(targetIndex))
+                {
+                    conflicts.Add(RestoreConflict("DUPLICATE_SHAPE_TARGET",
+                        "more than one snapshot shape resolves to current slide " + match.Index + " shape \"" + target.Name + "\"",
+                        ss.Index, ssShape.Name));
+                    continue;
+                }
+                usedTargets.Add(targetIndex);
+                string now = ShapeText(target.LiveShape);
+                if (string.Equals(now, ssShape.Text, StringComparison.Ordinal)) continue;
+                RestoreTextPlan plan = new RestoreTextPlan();
+                plan.Shape = target.LiveShape;
+                plan.Want = ssShape.Text;
+                plan.Now = now;
+                plan.Slide = match.Index;
+                plan.ShapeName = target.Name;
+                plans.Add(plan);
+            }
+        }
+
+        if (conflicts.Count > 0)
+        {
+            Dictionary<string, object> refused = new Dictionary<string, object>();
+            refused["since"] = path;
+            refused["restored"] = 0;
+            refused["failed"] = 0;
+            refused["refused"] = true;
+            refused["applied"] = false;
+            if (missing > 0) refused["missing"] = missing;
+            refused["conflicts"] = conflicts;
+            refused["note"] = "restore refused before any write: " + conflicts.Count
+                + " identity conflict(s). Page numbers are not used as identity; take a fresh snapshot or restore by explicit target.";
+            return refused;
+        }
+
+        int restored = 0, failed = 0;
+        List<object> details = new List<object>();
+        foreach (RestoreTextPlan plan in plans)
+        {
+            try
+            {
+                plan.Shape.TextFrame.TextRange.Text = plan.Want;
+                restored++;
+                details.Add(new Dictionary<string, object> {
+                    { "slide", plan.Slide }, { "shape", plan.ShapeName },
+                    { "now", Clip(plan.Now, 50) }, { "restored", Clip(plan.Want, 50) }
+                });
+            }
+            catch (Exception) { failed++; }
         }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["since"] = path;
         r["restored"] = restored;
-        r["failed"] = skipped;
+        r["failed"] = failed;
+        if (missing > 0) r["missing"] = missing;
         if (details.Count > 0) r["details"] = details;
-        r["note"] = "texts only: layout, sizes and shapes added after the snapshot are not reverted; run diff to confirm, then render before saving";
+        r["note"] = "texts only: identity was verified against the snapshot document, slide and shape ids/page keys"
+            + " (page numbers are not assumed); layout, sizes and shapes added after the snapshot are not reverted; run diff to confirm, then render before saving";
         return r;
     }
 
@@ -3728,11 +4184,14 @@ internal static partial class Program
                 // v1.39: record the placeholder type so diff can identify the title page reliably
                 // (0 = plain shape, 1/3 = title/center-title, 2 = body ...)
                 int phType = PlaceholderTypeOf(sh);
-                shapes.Add(new Dictionary<string, object> {
+                Dictionary<string, object> shState = new Dictionary<string, object> {
                     { "name", shName },
                     { "text", ShapeText(sh) },
                     { "ph", phType }
-                });
+                };
+                string shId = ShapeIdOf(sh);
+                if (shId.Length > 0) shState["id"] = shId;
+                shapes.Add(shState);
             }
             slides.Add(shapes);
         }
@@ -3778,9 +4237,27 @@ internal static partial class Program
         string safe = new string(tag.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
         if (safe.Length == 0) safe = "last";
         List<object> state = DeckState(p);
+        List<object> slideIds = new List<object>();
+        int slideCount = 0;
+        try { slideCount = (int)p.Slides.Count; }
+        catch (Exception) { slideCount = state.Count; }
+        for (int k = 1; k <= slideCount; k++)
+        {
+            string sid = "";
+            try { dynamic sl = p.Slides.Item(k); sid = SlideIdOf(sl); } catch (Exception) { }
+            slideIds.Add(sid);
+        }
+        string full = "";
+        try { full = FullPathOf(Convert.ToString(TryGet(() => (object)p.FullName, ""), CultureInfo.InvariantCulture)); }
+        catch (Exception) { full = ""; }
         string path = SnapFile(p, safe);
         Dictionary<string, object> snap = new Dictionary<string, object>();
         snap["at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        snap["version"] = 2;
+        snap["kind"] = "text-snapshot";
+        snap["docPath"] = full;
+        snap["docKey"] = DocKey(full);
+        snap["slideIds"] = slideIds;
         snap["slides"] = state;
         File.WriteAllText(path, Json.Write(snap), new UTF8Encoding(false));
 
@@ -3792,7 +4269,7 @@ internal static partial class Program
         r["tag"] = tag;
         r["slides"] = state.Count;
         r["textShapes"] = textShapes;
-        r["note"] = "text-level snapshot (shape names + texts); deck has no revision layer and COM edits bypass undo, so snapshot before big batches";
+        r["note"] = "text-level snapshot (shape names + texts + document/slide/shape ids); deck has no revision layer and COM edits bypass undo, so snapshot before big batches";
         return r;
     }
 
@@ -4007,29 +4484,46 @@ internal static partial class Program
         return new Dictionary<string, object> { { "savedAs", asPath } };
     }
 
+    /// <summary>True when the presentation has unsaved changes. Unknown state is treated as
+    /// dirty so a close/finish/quit decision can never silently discard work.</summary>
+    private static bool IsDirtySafe(dynamic p)
+    {
+        object v;
+        try { v = p.Saved; }
+        catch (Exception) { return true; }
+        if (v is bool) return !(bool)v;
+        if (v is int) { int code = (int)v; return !(code == -1 || code == 1); }
+        if (v is short) { int code = (int)(short)v; return !(code == -1 || code == 1); }
+        if (v is long) { long code = (long)v; return !(code == -1 || code == 1); }
+        // Missing, unexpected or unknown Saved state is treated as dirty.
+        return true;
+    }
+
     private static object ClosePres(Bag a)
     {
         string full = FullPathOf(a.Need("doc"));
+        bool save = a.Flag("save", false);
+        bool discard = a.Flag("discard", false);
+        if (save && discard)
+            throw new Fail("BAD_ARGS", "close accepts either -Save or -Discard, not both");
         dynamic p = FindOpen(full);
         if (p == null) throw new Fail("NOT_OPEN", "The presentation is not open: " + full);
-        bool save = a.Flag("save", false);
+        bool dirty = IsDirtySafe(p);
+        if (dirty && !save && !discard)
+            throw new Fail("UNSAVED", "The presentation has unsaved changes: " + full
+                + ". Nothing was closed. Pass -Save to save and close, or -Discard to explicitly throw the changes away.");
         bool saved = false;
         // drop the takeover markers BEFORE saving, so `close -Save` never persists them
         try { ApplyTitleMarker(p, false); } catch (Exception) { }
         int markCount = 0;
         try { markCount = ApplySlideMark(p, false); } catch (Exception) { }
-        if (save)
+        if (save && dirty)
         {
-            bool dirty = true;
-            try { dirty = (int)p.Saved == 0; } catch (Exception) { }
-            if (dirty)
+            try { ComRetry(() => { p.Save(); return 0; }); saved = true; }
+            catch (Exception e)
             {
-                try { ComRetry(() => { p.Save(); return 0; }); saved = true; }
-                catch (Exception e)
-                {
-                    if (markCount > 0) { try { ApplySlideMark(p, true); } catch (Exception) { } }
-                    throw new Fail("COM_ERROR", "could not save before closing " + full + ": " + Clean(e.Message));
-                }
+                if (markCount > 0) { try { ApplySlideMark(p, true); } catch (Exception) { } }
+                throw new Fail("COM_ERROR", "could not save before closing " + full + ": " + Clean(e.Message));
             }
         }
         try { TitleStateSet(full, false); } catch (Exception) { }
@@ -4039,13 +4533,19 @@ internal static partial class Program
         TrayDaemon.Stop("ppt");   // drop the resident hint icon of this app, if any
         dynamic app = App(false, false);
         int left = 0;
-        try { left = (int)app.Presentations.Count; }
-        catch (Exception) { left = 0; }
+        bool leftKnown = false;
+        if (app != null)
+        {
+            object count = TryGet(() => (object)(int)app.Presentations.Count, null);
+            if (count is int) { left = (int)count; leftKnown = true; }
+        }
         Dictionary<string, object> r = new Dictionary<string, object>();
         r["closed"] = full;
         r["saved"] = saved;
-        r["presentationsLeft"] = left;
-        if (left == 0)
+        r["discarded"] = discard;
+        if (dirty) r["wasDirty"] = true;
+        r["presentationsLeft"] = leftKnown ? left : -1;
+        if (app != null && leftKnown && left == 0)
         {
             try { app.Quit(); }
             catch (Exception) { }
@@ -4616,29 +5116,28 @@ internal static partial class Program
         string note = a.Str("note", "");
         string timeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         string text = "\u2705 AI \u5df2\u5b8c\u6210 " + timeText + (note.Length > 0 ? " | " + note : "");
-        // clear the takeover markers on the deck this call is about - never on whatever tab
-        // happens to be active (that would strip another deck's badge / title prefix)
+        string docArg = a.Str("doc", null);
+        string targetFull = "";
+        bool targetRequested = docArg != null && docArg.Trim().Length > 0;
+        if (targetRequested) targetFull = FullPathOf(docArg.Trim());
+        // Clear the takeover markers on the deck this call names - never on whatever tab
+        // happens to be active. A closed/missing -Doc is reported and skipped.
         dynamic target = null;
-        try
+        if (targetRequested)
         {
-            dynamic app2 = App(false, false);
-            string docArg = a.Str("doc", null);
-            if (docArg != null && docArg.Length > 0)
-            {
-                try { target = FindOpen(FullPathOf(docArg)); } catch (Exception) { }
-            }
-            if (target == null) { try { target = app2.ActivePresentation; } catch (Exception) { } }
-            if (target != null) ApplySlideMark(target, false);
+            try { target = FindOpen(targetFull); } catch (Exception) { target = null; }
         }
+        try { if (target != null) ApplySlideMark(target, false); }
         catch (Exception) { }
+        string finishedPath = "";
         try
         {
             if (target != null)
             {
                 ApplyTitleMarker(target, false);
-                string tfull = Convert.ToString(TryGet(() => (object)target.FullName, ""), CultureInfo.InvariantCulture);
-                TitleStateSet(tfull, false);
-                MarkStateClear(tfull);   // no badge left, nothing to repair later
+                finishedPath = Convert.ToString(TryGet(() => (object)target.FullName, targetFull), CultureInfo.InvariantCulture);
+                TitleStateSet(finishedPath, false);
+                MarkStateClear(finishedPath);   // no badge left, nothing to repair later
             }
         }
         catch (Exception) { }
@@ -4675,8 +5174,28 @@ internal static partial class Program
             Thread.Sleep(300);
         }
         r["sound"] = sound;
-        r["trayStopped"] = TrayDaemon.Stop("ppt");
-        r["note"] = "finish touches nothing in the deck; save before finishing if the work should persist";
+        bool found = target != null;
+        r["skipped"] = !found;
+        if (found)
+        {
+            r["target"] = finishedPath;
+            r["trayStopped"] = TrayDaemon.Stop("ppt");
+            r["note"] = "finish touches nothing in the deck; save before finishing if the work should persist";
+        }
+        else if (targetRequested)
+        {
+            r["doc"] = targetFull;
+            r["reason"] = "NOT_OPEN";
+            r["trayStopped"] = false;
+            r["note"] = "finish skipped: the presentation is not open: " + targetFull
+                + " - nothing was changed and no other presentation was touched";
+        }
+        else
+        {
+            r["reason"] = "NO_DOC";
+            r["trayStopped"] = false;
+            r["note"] = "finish skipped: pass -Doc <path>; finish never falls back to the active presentation";
+        }
         return r;
     }
 
@@ -4684,6 +5203,14 @@ internal static partial class Program
     {
         dynamic app = App(false, false);
         if (app == null) return new Dictionary<string, object> { { "processes", ProcessCount("wpp") } };
+        object count = TryGet(() => (object)(int)app.Presentations.Count, null);
+        if (!(count is int))
+            throw new Fail("QUIT_REFUSED",
+                "Refusing to quit WPS Presentation: could not verify that no presentation is open; nothing was closed or quit.");
+        int n = (int)count;
+        if (n != 0)
+            throw new Fail("QUIT_REFUSED",
+                "Refusing to quit WPS Presentation: " + n + " presentation(s) are open. Ownership is not inferred from earlier attachments; nothing was closed or quit.");
         try { app.Quit(); }
         catch (Exception) { }
         _app = null;   // v1.36: quit() leaves the cached object dead; drop it now

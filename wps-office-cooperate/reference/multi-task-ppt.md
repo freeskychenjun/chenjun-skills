@@ -60,8 +60,10 @@
 & <skill>\scripts\tasks-ppt.ps1 split -Doc <pptx> -Ranges ranges.json -Out <work>
 & <skill>\scripts\tasks-ppt.ps1 merge -TaskFiles <work> -Out <work>
 & <skill>\scripts\tasks-ppt.ps1 plan  -Merged <work>\merged.json -Out <work> -Doc <绝对路径> -BatchOps
-& <skill>\scripts\ppt.ps1 batch -Ops <work>\batch-ops.json
+& <skill>\scripts\woc.ps1 ppt batch -Ops <work>\batch-ops.json -StopOnError
 ```
+
+写批次必须加 `-StopOnError`：首个失败后保留已成功项、其余 `skipped`、顶层 `ok:false`、退出码 2；逐项看 `ops[].ok`/`failedCount` 并回读。通用 `batch` 不保证整批回滚，不要把 `save`/`close`/`quit` 放进编辑批次；失败/超时/断连后停止后续写入，不盲目重发。
 
 **merge 的判定**
 
@@ -103,7 +105,7 @@ snapshot → （结构：单独跑 + 重读）→ 全局(theme/master/font) → 
 ## 7. 坑（实测）
 
 1. **页号漂移**：`slide -Action add/delete/move`、`split`/`merge` 之后，旧页号全部可能失效 → 结构任务单独跑 + 重读。
-2. **`restore` 只还原文字**：版式、新增形状、图片不还原；结构/版式改动前必须 `snapshot` + 另存副本。
+2. **`restore` 只还原文字**：版式、新增形状、图片不还原；结构/版式改动前必须 `snapshot` + 另存副本。插删/重排页面、重名形状或无法唯一匹配时暂停自动恢复并报告冲突，禁止按旧页码强写（见 [ppt.md](ppt.md)）。
 3. **全局任务顺序**：`theme`/`master`/`font` 先做，否则局部格式被重刷。
 4. **`replace` 与 `text` 的先后**：同一处既替换又改文本会互相覆盖——合并时按 `(slide, shape)` 判冲突；无法判断时先 `text` 后 `replace`，并复读。
 5. **图表必须有窗口**：`open -Show` 后再画；`render` 走剪贴板，与 Excel 渲染共享互斥锁（v1.21 起）。
@@ -118,3 +120,4 @@ snapshot → （结构：单独跑 + 重读）→ 全局(theme/master/font) → 
 - [ ] 全局任务在逐页任务之前
 - [ ] 提交前 `snapshot` 成功
 - [ ] `diff` 与计划一致；`check` 无新增 blocker；`render -Overview` 目检过
+- [ ] 完成后 `finish -Doc <路径>` 留窗（不保存不关闭）；只有用户明确要求才关闭，未保存关闭仅 `-Save` 或 `-Discard`

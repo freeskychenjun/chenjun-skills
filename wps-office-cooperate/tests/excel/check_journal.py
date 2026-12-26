@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import openpyxl
 
@@ -89,10 +90,16 @@ try:
     pre = (r.get("result") or {}).get("preSnapshot") or {}
     check("preSnapshot is a journal", pre.get("format") == "journal", pre)
     check("journal has 5 ranges / 13 cells", pre.get("ranges") == 5 and pre.get("cells") == 13, pre)
+    check("preSnapshot is a completed v2 journal", pre.get("version") == 2 and pre.get("completed") is True, pre)
     batch = pre.get("path")
     size = os.path.getsize(batch) if batch and os.path.exists(batch) else -1
     check("journal file is small (< 4 KB)", 0 <= size < 4096, size)
     print("     journal bytes: %s" % size)
+    raw_batch = json.load(open(batch, encoding="utf-8"))
+    jbook = (raw_batch.get("workbook") or {}).get("path", "")
+    check("journal records the workbook identity", os.path.normcase(os.path.abspath(jbook)) == os.path.normcase(os.path.abspath(doc)), raw_batch.get("workbook"))
+    entry0 = (raw_batch.get("entries") or [{}])[0]
+    check("journal entry has before, after and completed", "formula" in entry0 and "after" in entry0 and entry0.get("completed") is True, entry0)
 
     r = run("excel", "diff", "-Doc", doc, "-Since", batch)
     res = r.get("result") or {}
@@ -136,18 +143,32 @@ try:
     check("full journal restore puts the other 12 back", res.get("restored") == 12, res.get("restored"))
 
     # ---- fill
+    fill_started = time.time()
     r = run("excel", "fill", "-Doc", doc, "-Sheet", "Data", "-Range", "E2:E201", "-Formula", "=A2+100")
+    fill_secs = time.time() - fill_started
     pre3 = (r.get("result") or {}).get("preSnapshot") or {}
-    check("fill journal covers 200 cells", pre3.get("format") == "journal" and pre3.get("cells") == 200, pre3)
+    fill_bytes = os.path.getsize(pre3.get("path")) if pre3.get("path") and os.path.exists(pre3.get("path")) else -1
+    print("     fill journal bytes: %s, fill command seconds: %.2f" % (fill_bytes, fill_secs))
+    check("fill journal covers 200 cells and is completed", pre3.get("format") == "journal" and pre3.get("cells") == 200 and pre3.get("completed") is True, pre3)
+    check("fill journal stays small (< 64 KB)", 0 <= fill_bytes < 65536, fill_bytes)
     r = run("excel", "restore", "-Doc", doc, "-Since", pre3.get("path"))
     res = r.get("result") or {}
     check("fill restore puts 200 cells back", r.get("ok") and res.get("restored") == 200, res.get("restored"))
     v = values_of("Data", "Data!E1:E3")
     check("E2 empty again", empty(v[1][0]), v[1][0])
-    # one cell of that range changed by hand afterwards: only that cell is counted
+    # one cell of that range changed by hand afterwards: the whole range is protected
     check("human edit inside the journalled range", run("excel", "write", "-Doc", doc, "-Sheet", "Data", "-Cell", "E50", "-Value", "7").get("ok"))
-    res = (run("excel", "restore", "-Doc", doc, "-Since", pre3.get("path")).get("result") or {})
-    check("restore counts only the 1 cell that differs", res.get("restored") == 1, res.get("restored"))
+    r = run("excel", "restore", "-Doc", doc, "-Since", pre3.get("path"))
+    res = r.get("result") or {}
+    check("range with a manual edit is not overwritten", r.get("ok") and res.get("restored") == 0 and res.get("conflictCount") == 1, res)
+    check("conflict names the edited cell", any(c.get("cell") == "E50" for c in (res.get("conflicts") or [])), res.get("conflicts"))
+    check("conflicting range is reported as skipped", "Data!E2:E201" in (res.get("skippedRanges") or []), res.get("skippedRanges"))
+    v = values_of("Data", "Data!E50:E50")
+    check("manual edit E50 survives the conflicted restore", str(v[0][0]) == "7", v[0][0])
+    r = run("excel", "restore", "-Doc", doc, "-Since", pre3.get("path"), "-Cells", "Data!E51")
+    res = r.get("result") or {}
+    check("selective restore still restores an untouched cell", r.get("ok") and res.get("restored") == 1, res)
+    check("E51 selective restore is empty again", empty(values_of("Data", "Data!E51:E51")[0][0]))
 
     # ---- replace
     r = run("excel", "replace", "-Doc", doc, "-Sheet", "Data", "-Column", "c", "-Find", "s0", "-Replace", "S0")
@@ -167,7 +188,106 @@ try:
     check("full diff sees the edit and its cascade", res.get("totalChanges", 0) >= 2, res.get("totalChanges"))
     check("full restore ok", run("excel", "restore", "-Doc", doc, "-Since", "last").get("ok"))
 
-    run("excel", "close", "-Doc", doc)
+    # ---- v2 conflict protection: a later human edit is never overwritten
+    r = run("excel", "write", "-Doc", doc, "-Sheet", "Other", "-Cell", "B2", "-Value", 20)
+    check("write Other!B2 = 20", r.get("ok"), r)
+    conflict_batch = ((r.get("result") or {}).get("preSnapshot") or {}).get("path")
+    check("human overwrites Other!B2 = 30", run("excel", "write", "-Doc", doc, "-Sheet", "Other", "-Cell", "B2", "-Value", 30).get("ok"))
+    r = run("excel", "restore", "-Doc", doc, "-Since", conflict_batch)
+    res = r.get("result") or {}
+    check("restore keeps the later human value 30", r.get("ok") and res.get("restored") == 0 and res.get("conflictCount") == 1, res)
+    check("conflict report names Other!B2", any(c.get("sheet") == "Other" and c.get("cell") == "B2" for c in (res.get("conflicts") or [])), res.get("conflicts"))
+    v = values_of("Other", "Other!B2:B2")
+    check("Other!B2 is still 30", str(v[0][0]) == "30", v[0][0])
+
+    # ---- workbook ownership: a journal from A is refused by B (same sheet names)
+    other = os.path.join(WORK, "other.xlsx")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws["A1"] = "keep"
+    ws["B2"] = 1
+    ws2 = wb.create_sheet("Other")
+    ws2["B2"] = 1
+    wb.save(other)
+    check("other workbook opens", run("excel", "open", "-Doc", other, "-NoHint").get("ok"))
+    r = run("excel", "restore", "-Doc", other, "-Since", conflict_batch)
+    check("journal from another workbook is refused", r.get("ok") is False and (r.get("error") or {}).get("code") == "JOURNAL_MISMATCH", r)
+    r = run("excel", "diff", "-Doc", other, "-Since", conflict_batch)
+    check("diff with another workbook's journal is refused", r.get("ok") is False and (r.get("error") or {}).get("code") == "JOURNAL_MISMATCH", r)
+    v = values_of("Other", "Other!B2:B2")
+    check("other workbook cells untouched", str(v[0][0]) == "1", v[0][0])
+
+    # ---- legacy journal (no identity / no post-write evidence): preview only
+    check("write Data!A5 = 123", run("excel", "write", "-Doc", doc, "-Sheet", "Data", "-Cell", "A5", "-Value", 123).get("ok"))
+    legacy = os.path.join(WORK, "legacy-journal.json")
+    with open(legacy, "w", encoding="utf-8") as fh:
+        json.dump({"format": "journal", "taken": "2026-01-01 00:00:00",
+                   "meta": {"cmd": "write", "seq": 1, "sheets": ["Data"], "ranges": 1, "cells": 1},
+                   "entries": [{"sheet": "Data", "range": "A5", "rows": 1, "cols": 1, "formula": 1}]}, fh)
+    r = run("excel", "diff", "-Doc", doc, "-Since", legacy)
+    res = r.get("result") or {}
+    check("legacy journal is still readable by diff", r.get("ok") and res.get("totalChanges", 0) >= 1, res)
+    r = run("excel", "restore", "-Doc", doc, "-Since", legacy)
+    res = r.get("result") or {}
+    check("legacy journal restore is preview-only", r.get("ok") and res.get("previewOnly") is True and res.get("restored") == 0 and res.get("wouldRestore", 0) >= 1, res)
+    check("legacy preview lists reasons", bool(res.get("reasons")), res.get("reasons"))
+    v = values_of("Data", "Data!A5:A5")
+    check("legacy preview wrote nothing (A5 still 123)", str(v[0][0]) == "123", v[0][0])
+
+    # ---- v2 journal with missing post-write evidence also previews only
+    r = run("excel", "write", "-Doc", doc, "-Sheet", "Data", "-Cell", "A6", "-Value", 55)
+    fresh = ((r.get("result") or {}).get("preSnapshot") or {}).get("path")
+    incomplete = os.path.join(WORK, "incomplete-journal.json")
+    jr = json.load(open(fresh, encoding="utf-8"))
+    jr["entries"][0]["completed"] = False
+    jr["entries"][0].pop("after", None)
+    with open(incomplete, "w", encoding="utf-8") as fh:
+        json.dump(jr, fh)
+    r = run("excel", "restore", "-Doc", doc, "-Since", incomplete)
+    res = r.get("result") or {}
+    check("incomplete journal restore is preview-only", r.get("ok") and res.get("previewOnly") is True and res.get("restored") == 0, res)
+    check("incomplete preview lists reasons", bool(res.get("reasons")), res.get("reasons"))
+    v = values_of("Data", "Data!A6:A6")
+    check("incomplete preview wrote nothing (A6 still 55)", str(v[0][0]) == "55", v[0][0])
+
+    # Close the two small workbooks before the large-sheet timing check (one workbook in WPS).
+    try:
+        run("excel", "close", "-Doc", doc, "-Discard")
+    except Exception:
+        pass
+    try:
+        run("excel", "close", "-Doc", other, "-Discard")
+    except Exception:
+        pass
+
+    # ---- large-sheet journal size and timing remain proportional to the written range
+    big = os.path.join(WORK, "big.xlsx")
+    bw = openpyxl.Workbook()
+    bws = bw.active
+    bws.title = "Big"
+    bws.append(["a", "b"])
+    for i in range(1000):
+        bws.append([i + 1, (i + 1) * 2])
+    bw.save(big)
+    check("big workbook opens", run("excel", "open", "-Doc", big, "-NoHint").get("ok"))
+    big_started = time.time()
+    r = run("excel", "fill", "-Doc", big, "-Sheet", "Big", "-Range", "C2:C1001", "-Formula", "=A2+1")
+    big_secs = time.time() - big_started
+    prebig = ((r.get("result") or {}).get("preSnapshot") or {})
+    big_bytes = os.path.getsize(prebig.get("path")) if prebig.get("path") and os.path.exists(prebig.get("path")) else -1
+    print("     big fill journal bytes: %s, command seconds: %.2f" % (big_bytes, big_secs))
+    check("big fill journal covers 1000 cells and is completed", r.get("ok") and prebig.get("cells") == 1000 and prebig.get("completed") is True, prebig)
+    check("big journal stays proportional (< 128 KB)", 0 <= big_bytes < 131072, big_bytes)
+    check("big fill command stays under 60 s", big_secs < 60.0, big_secs)
+    r = run("excel", "restore", "-Doc", big, "-Since", prebig.get("path"))
+    res = r.get("result") or {}
+    check("big fill journal restores 1000 cells", r.get("ok") and res.get("restored") == 1000, res.get("restored"))
+
+    try:
+        run("excel", "close", "-Doc", big, "-Discard")
+    except Exception:
+        pass
 finally:
     shutil.rmtree(WORK, ignore_errors=True)
 

@@ -2,7 +2,7 @@
 
 > **为什么有这份文件**：v1.40 的 6 次「简单任务」试点审计（3 类任务 ×2 次，全新子代理，同一份 8 页中文汇报稿）实测 **23/40/41/42/52/58 步（中位 41.5）、墙钟 4.0–13.0 min（中位 10.6）**，而目标本来是 4–8 步；墙钟的 **53–87%（中位 74%）在步与步之间等模型**，所以唯一有效的杠杆是压步数。真正改稿只要 **1–3 条命令**，其余全是「找参数 + 自证 + 收拾现场」——**最大空转就是不信文档、去 grep helper 的 C# 源码找参数**（单次 0–14 步，中位 9），根因是 `batch` 的 ops JSON、`text -Items`、`format` 的字段只有零散示例、没有「照抄就能跑」的完整 schema。本文档就是那份 schema。
 >
-> **用法三步**：① 把下面任意 JSON 存成文件；② 用 `woc.ps1 ppt batch -Ops <文件>`（列表类用 `-Items <文件>`）；③ 看 stdout 的 `{"ok":...}`。**文件一律 UTF-8**（wrapper 按 UTF-8 读），**路径一律写绝对路径**（batch 只对 `doc` 做相对路径解析，`path` 交给 helper，helper 的工作目录不是你的工作目录）。
+> **用法三步**：① 把下面任意 JSON 存成文件；② 写操作用 `woc.ps1 ppt batch -Ops <文件> -StopOnError`（列表类用 `-Items <文件>`）；③ 看 stdout 的 `{"ok":...}` 与 `failedCount`/`skippedCount`/逐项 `ops[].ok`。**文件一律 UTF-8**（wrapper 按 UTF-8 读），**路径一律写绝对路径**（batch 只对 `doc` 做相对路径解析，`path` 交给 helper，helper 的工作目录不是你的工作目录）。
 >
 > **状态标记**：「**v1.40 实测通过**」= 参数名已逐行对照 `scripts/ppt.ps1` 与 `scripts/helper/ppt/*.cs`，且该组合在本轮审计中真机跑通；「**按代码参数整理**」= 参数名与代码一致，但本轮没有真机复跑这个片段。
 
@@ -24,7 +24,7 @@
 命令行：
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 ppt batch -Ops ops.json
+powershell -Mta -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 ppt batch -Ops ops.json -StopOnError
 ```
 
 返回（节选）：
@@ -35,7 +35,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 ppt 
         {"i":2,"ms":62,"ok":true,"result":{"added":"cap-photo","slide":3,"textAfter":"左岸生态护坡（2026 年 4 月）", "...":"..."}}]}}
 ```
 
-**怎么判成功**：`ok:true` **只代表至少一条 op 成功**；必须看 `failedCount==0`，再逐条看 `ops[].ok`。`ok:false` + 退出码 2 = 全部失败。
+**怎么判成功**：普通（非严格）批次的 `ok:true` 只代表至少一条 op 成功；技能内写批次必须带 `-StopOnError`，首个失败后保留已成功项、余项标记 `skipped`，顶层 `ok:false`、退出码 2，并返回 `skippedCount`。无论哪种模式都要看 `failedCount==0`、`skippedCount==0` 并逐条核对 `ops[].ok`；不要把 `save`/`close`/`quit` 放进编辑批次。
 
 > 状态：**v1.40 实测通过**（审计里 `batch` 5 条 op 891 ms，单条 35–204 ms）。
 
@@ -52,9 +52,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <skill>\scripts\woc.ps1 ppt 
 
 - **每个 op 就是一条完整 helper 请求**，必须自己带 `cmd`（`read`/`slide`/`text`/`textbox`/`image`/`shape`/`format`/`save`…）和 `doc`；它**不经过** `ppt.ps1` 的参数映射（所以键名是 helper 的键名，例如 `slide`、`path`、`l/t/w/h`，不是 `-Slide` 这种命令行写法）。
 - **`batch` 能跑任意普通命令**（`open`/`read`/`check`/`render`/`snapshot`/`text`/`format`/`slide`/`image`/`shape`…）：实测 4 条 op 全 `ok`，每条各有自己的 `ms/ok/result`（17.2 s 里 `open` 冷启动占 12.1 s）。**`serve` 与嵌套 `batch` 不要放进去**。
-- **op 之间不共享状态、失败不回滚其它 op**：每条独立返回自己的 `ok`。要「要么全成」就一条命令一条 op，别拆。
+- **op 之间不共享状态、失败不回滚其它 op**：每条独立返回自己的 `ok`。通用 `batch` 不保证整批回滚；技能内写批次加 `-StopOnError` 后首个失败即停止后续写入，保留已成功项、余项 `skipped`（新增 `skippedCount`，顶层 `ok:false`、退出码 2）。写入失败/超时/断连后不要盲目重发；结果可能已送达（含 `outcome:"unknown"`）先回读/`diff` 核实。要「要么全成」仍应一条命令一条 op 或使用命令自身的原子批。
 - **路径绝对化**：`doc` 由 wrapper 转绝对路径；`path`/`textFile`/`as` 等**必须自己写绝对路径**。
-- `doc` 必须是**已经用 `open` 打开的那份**的全路径（`open` 不存在的路径会新建一份并保存，见 `how:"created"`）。
+- `doc` 必须是**已经用 `open` 打开的那份**的全路径；普通 `open` 对不存在的路径返回 `NOT_FOUND`，只有显式 `open -Create` 才新建并保存（见 `how:"created"`）。
 
 > 状态：**v1.40 实测通过**（`{"ops":[...]}` 结构、`okCount/failedCount` 信封）。
 
@@ -294,19 +294,22 @@ woc.ps1 ppt slide -Doc "D:\稿\汇报.pptx" -Action dup -Index 5 -At 6
 
 ---
 
-## 9. `save` / `close`：落盘与收工
+## 9. `save` / `finish` / `close`：落盘与收工
 
 ```
-woc.ps1 ppt save -Doc "D:\稿\汇报.pptx"                          # 存回原文件
+woc.ps1 ppt save -Doc "D:\稿\汇报.pptx"                          # 存回原文件（仅用户要求/确认后）
 woc.ps1 ppt save -Doc "D:\稿\汇报.pptx" -As "D:\稿\汇报-v2.pptx"  # 另存（.pdf 走 SaveAs 32）
-woc.ps1 ppt close -Doc "D:\稿\汇报.pptx" -Save                    # 关掉（-Save 才先写盘）
+woc.ps1 ppt finish -Doc "D:\稿\汇报.pptx"                        # 默认收尾：保持打开、清提示、不保存不关闭
+woc.ps1 ppt close -Doc "D:\稿\汇报.pptx" -Save                    # 用户明确要保存并关闭时才用
+woc.ps1 ppt close -Doc "D:\稿\汇报.pptx" -Discard                 # 用户明确丢弃未保存改动并关闭时才用
 ```
 
 返回：`{"saved":"D:\\稿\\汇报.pptx"}` / `{"savedAs":"D:\\稿\\汇报-v2.pptx"}` / `{"exported":"…pdf"}`
-`close` → `{"closed":"…","saved":true,"presentationsLeft":0,"processes":{"wpp":0}}`（`presentationsLeft==0` 时自动 Quit）。
+`close -Save` → `{"closed":"…","saved":true,"presentationsLeft":0,"processes":{"wpp":0}}`（`presentationsLeft==0` 时自动 Quit）。
 
 **怎么判成功**：`save.saved` 等于原路径、`savedAs/exported` 等于目标路径；`close.saved:false` 表示本来就没脏、没有真写盘（不是失败）。
-**注意**：被 WPS **保存过**的文件落盘是 DGS 密文（`.pptx`/`.pdf` 头 `17DA5FA01633CD9A`），要交付的先解密；**只读打开再 `close -Saved:$false` 不改文件**（实测 SHA256 不变、头仍是 `50 4B 03 04`）。`save` 会自动剥掉页面接管标记、存完再贴回。
+**收尾规则**：默认 `finish -Doc <路径>` 保持文稿打开，不保存、不关闭；只有用户明确要求关闭才 `close -Doc <路径>`。存在未保存改动且去留未明确时保留窗口并说明待决定项；未保存关闭只能用明确 `-Save` 或 `-Discard`。目标稿已关闭时报告并跳过，不切换到另一份稿。
+**注意**：只有在已确认透明加密环境或保存返回明确提示时，才说明落盘/交付限制（见 [encryption.md](encryption.md)）；未确认环境时不推断密文。`save` 会自动剥掉页面接管标记、存完再贴回。
 
 > 状态：**v1.40 实测通过**。
 
@@ -348,7 +351,7 @@ woc.ps1 ppt read -Doc "D:\稿\汇报.pptx" -From 3 -Count 1
 - **验版式几何**：`l/t/w/h`（出页、压字、越界都由它们判）。
 - `read` 没有 `-Slide`：看单页用 `-From N -Count 1`；整稿一次最多 30 页，会分页。
 
-**不要**为了看配色/字体去解包 pptx XML、用 python/zipfile 读 pptx、或用 System.Drawing 扫像素——本机 DGS 透明加密，**被 WPS 保存过的 `.pptx` 落盘是密文**（头 `17DA5FA01633CD9A`；只读 `open`→`close -Saved:$false` 不改文件、不产生密文），那些路要么开不了、要么算错，还白烧 5–10 步。
+**不要**为了看配色/字体去解包 pptx XML、用 python/zipfile 读 pptx、或用 System.Drawing 扫像素——在已确认的透明加密环境中被 WPS 保存过的文件落盘可能是密文（未确认环境时不推断加密），那些路要么开不了、要么算错，还白烧 5–10 步；直接看 `read` 返回的 `fill`/`font*`/`size`/`textColor`/`bold`/`l/t/w/h`/`text`。
 
 > 状态：**v1.42 实测通过**（`fill` 自 v1.40、`font`/`fontFarEast`/`fontLatin`/`size` 字体四件套自 v1.41、`textColor`/`bold` 自 v1.42；本次审计的「配色验证」正是这一步该取代的 8–18 步自证）。
 
@@ -366,7 +369,7 @@ woc.ps1 ppt read -Doc "D:\稿\汇报.pptx" -From 3 -Count 1
     {"slide":6,"shape":"TextBox 4","expect":"2026 年 4 月","text":"2026 年 5 月完成 0.8 km"}]}
 ]}
 ```
-一条 `woc.ps1 ppt batch -Ops ...` 搞定。**`dup` 出来的形状名与源页相同**（同名页用 `read -From 6 -Count 1` 确认）。
+一条 `woc.ps1 ppt batch -Ops ... -StopOnError` 搞定。**`dup` 出来的形状名与源页相同**（同名页用 `read -From 6 -Count 1` 确认）。
 
 ### ② 一页「照片 + 文字」（batch：image + textbox + shape 色条）
 
@@ -420,7 +423,7 @@ woc.ps1 ppt render -Doc "D:\稿\汇报.pptx" -Overview -Out "D:\稿\验收"
 | `slide`（add） | `doc` | `at` `preset` `layout` `title` `subtitle` `number` `items` |
 | `slide`（dup） | `doc` `index` | `at` |
 | `save` | `doc` | `as` |
-| `close` | `doc` | `save` |
+| `close` | `doc` | `save`（仅 CLI 的未保存关闭用 `-Save`/`-Discard`；编辑批次不要放 `close`） |
 | `read` | `doc` | `from` `count`（无 `slide`）；返回的 shape 回读字段：`fill` `font` `fontFarEast` `fontLatin` `size` `textColor` `bold` `l/t/w/h` `text` |
 
-**错误速查**：`ANCHOR_MISSING`（`expect` 前缀不符，整批未改）｜`BAD_ARGS`（缺键/类型不存在，例如 `type:"line"`）｜`NOT_OPEN`（这份稿没被 `open`）｜`TIMEOUT`（WPS 弹了对话框，关掉重试）｜`COM_ERROR`（WPS 忙或图片加密）。
+**错误速查**：`ANCHOR_MISSING`（`expect` 前缀不符，整批未改）｜`BAD_ARGS`（缺键/类型不存在，例如 `type:"line"`）｜`NOT_OPEN`（这份稿没被 `open`）｜`TIMEOUT`（等待 WPS 恢复后先回读，确认是否已生效）｜`COM_ERROR`（WPS 忙或图片加密）。

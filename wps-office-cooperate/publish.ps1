@@ -27,6 +27,9 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $includes = @(
     'SKILL.md',
     'README.md',
+    'reference\word.md',
+    'reference\excel.md',
+    'reference\ppt.md',
     'reference\encryption.md',
     'reference\changelog.md',
     'reference\ppt-quirks.md',
@@ -72,8 +75,8 @@ if (-not $Force -and $parentName -ne 'skills') {
     throw ("Refusing target '$Target': the parent folder is not 'skills' and this script removes files it does not ship. " +
            "Pass -Target <...\skills\<name>> or add -Force if you really mean it.")
 }
-$stage = $Target + '.__staging'
-if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+# A dry run must never delete another publisher's staging directory.
+$stage = $Target + '.__staging-' + [guid]::NewGuid().ToString('N')
 
 Write-Output ("publish: " + $root + " -> " + $Target + $(if ($Force) { ' (forced)' } else { '' }))
 

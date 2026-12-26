@@ -7,7 +7,7 @@
 
 | 层 | 需要什么 | 内容 | 用途 |
 |---|---|---|---|
-| `fast` | Python 3.12+、Windows PowerShell 5.1，**不需要 Office** | 夹具生成（python-docx / python-pptx）、docx 静态事实断言、PPT oracle 计算、`tasks*.ps1 selftest`、`publish -WhatIf` 冒烟、编码/语法门 | 本地秒级回归；GitHub Actions 只跑这一层 |
+| `fast` | Python 3.12+、Windows PowerShell 5.1、系统自带 .NET Framework 4.x `csc.exe`，**不需要 Office** | 夹具生成（python-docx / python-pptx）、docx 静态事实断言、PPT oracle 计算、`tasks*.ps1 selftest`、`publish -WhatIf` 冒烟、编码/语法门、三端 helper 只编译验证、文档/发布链接检查、示例参数绑定（静态 + 模拟请求）与离线传输模拟 | 本地秒级回归；CI 只跑这一层 |
 | `wps` | **WPS Office 12.1+**（Writer / ET / WPP），pywin32、Pillow；本机若透明加密还需解密工具 | `tests\**\run_*.ps1` 驱动器、三端 `check_tasks.ps1` 多任务回归 | 端到端 COM 验收，会真的启动 WPS 并改文档副本 |
 
 ## 快速开始
@@ -31,10 +31,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_all.ps1 -List
 输出示例（`-Layer fast`）：
 
 ```
-PASS encoding                              3.1s  encoding: PASS - 27 .ps1 file(s) are pure ASCII
-PASS ps1-syntax                            0.1s  27 .ps1 parsed
+PASS encoding                              3.1s  encoding: PASS - 40 .ps1 file(s) are pure ASCII
+PASS ps1-syntax                            0.1s  40 .ps1 parsed
+PASS helper-compile                        2.0s  helper-compile: PASS - word, excel, ppt compiled by csc (not started)
+PASS docs-links                            0.1s  docs-links: PASS - 19 shipped doc(s), 119 relative link(s) resolved, 73 publish manifest file(s)
+PASS docs-params                           8.0s  docs-params: PASS - ... documented example(s), ... parameter reference(s) ...
+PASS transport                             2.0s  transport: PASS - offline batch/transport checks passed
 ...
-== summary: 10 passed, 0 failed, 0 skipped in 20.1s (layer fast)
+== summary: 15 passed, 0 failed, 0 skipped in 30.5s (layer fast)
 ```
 
 退出码：全部通过（含 SKIP）为 `0`，任一 FAIL 为 `1`，没有匹配的测试为 `2`。CI/脚本可直接据此判定。
@@ -51,8 +55,13 @@ PASS ps1-syntax                            0.1s  27 .ps1 parsed
 | `tasks-selftest` | `scripts\tasks.ps1 selftest`：章节区间覆盖、最小替换回环、数字守卫、相似度 |
 | `tasks-excel-selftest` / `tasks-ppt-selftest` / `tasks-session-selftest` | 三端规划器的纯逻辑自测 |
 | `publish-whatif` | `publish.ps1 -WhatIf` 走完整解析/校验并列出复制清单，**不落盘**；若 `publish.ps1` 还没有 `-WhatIf` 则 SKIP |
+| `helper-compile` | `tests\check_helper_compile.ps1`：用与 `Initialize-WocHelper` 相同的 csc 参数/引用分别编译 word / excel / ppt helper 到 `%TEMP%` 后清理；**只编译不启动**，不碰 COM、WPS、LOCALAPPDATA 或文档 |
+| `docs-links` | `tests\check_docs_links.py`：分发的 Markdown（SKILL / README / `reference\*.md`）相对链接均存在，`reference\*.md` 必须登记到 `publish.ps1` 的 `$includes`，指向包内文件的链接不能漏出发布清单；`SKILL.md` 入口不超过 12 KiB（12288 字节） |
+| `docs-params` | `tests\check_example_params.ps1`：先用 PowerShell AST 读三端参数声明，核对文档代码块/行内命令的 command 与 `-Param` 名称；再把三个 wrapper 复制到 `%TEMP%` 加测试垫片，截取发往模拟 helper 的请求 JSON 核对字段并检查 `param-check` 告警（不启动 helper） |
+| `ppt-identity` | 在模拟页面上核对插页、缺页和重名形状的恢复目标 |
+| `transport` | `tests\check_transport.ps1`：假命名管道离线覆盖批次严格模式、头部/正文截断、超时与断连后禁止重发 |
 
-生成物统一落在 `tests\out-fast\`（gitignore），`tests\clean.ps1` 可清理。
+生成物统一落在 `tests\out-fast\`（gitignore）；`helper-compile` / `docs-params` / `transport` 的临时文件写在系统 `%TEMP%` 并在结束时清理。`tests\clean.ps1` 可清理 `tests\out*`。
 
 ## wps 层与自动发现
 
@@ -101,7 +110,7 @@ python tests\word\check_normalize.py --fixture "D:\path\to\real-report.docx"
 - 本机若开了透明加密（落盘即密文，文件头 `17DA5FA01633CD9A`），PPT 的"文件级"断言需要一个解密工具：
   在 `tests\ppt\local.config.json`（不提交、gitignore）里写 `{"decryptEngine": "<FastDycrypt.exe 路径>"}`，
   中文路径不能写进 `.ps1`。
-- CI 只跑 fast 层：`.github/workflows/tests.yml`（windows-latest + `requirements-dev.txt`）。
+- CI 只跑 fast 层：monorepo 根 `.github/workflows/wps-office-cooperate-tests.yml`（`working-directory: wps-office-cooperate`，windows-latest + `requirements-dev.txt`，仅路径命中 `wps-office-cooperate/**` 或该工作流本身时触发）；技能目录内 `.github/workflows/tests.yml` 保留给独立镜像/单仓使用。
 
 ## 目录
 

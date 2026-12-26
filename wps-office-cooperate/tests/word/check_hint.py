@@ -47,7 +47,7 @@ def main():
     try:
         shutil.copyfile(SRC, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(SRC, COPY)
 
     ok = True
@@ -87,7 +87,7 @@ def main():
     r = run("revisions", "-Doc", str(COPY))["result"]
     ok &= check("no revisions were created by the hint", (r.get("count") or 0) == 0, r.get("count"))
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
 
     print("== H6 read-only label + finish without -Doc ==")
     r = run("open", "-Doc", str(COPY), "-ReadOnly")["result"]
@@ -96,7 +96,7 @@ def main():
     ok &= check("read-only docs are labelled read-only", "〔AI接管中·只读〕" in cap, h)
     r = run("finish", "-Quiet")["result"]
     ok &= check("finish without -Doc clears the active document", r.get("hintCleared", {}).get("captionCleared") is True, r)
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
 
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1

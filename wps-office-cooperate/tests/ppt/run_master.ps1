@@ -88,26 +88,16 @@ function Decrypt-IfNeeded {
     Write-Host ("    decrypt {0}: {1}" -f (Split-Path -Leaf $Path), $(if ($bytes[0] -eq 0x17) { 'FAILED' } else { 'ok' }))
 }
 
-function Stop-StrayWpp {
-    for ($i = 0; $i -lt 10; $i++) {
-        $stray = @(Get-Process wpp -ErrorAction SilentlyContinue | Where-Object { -not $_.MainWindowTitle })
-        if ($stray.Count -eq 0) { return }
-        $stray | ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
-        Start-Sleep -Milliseconds 400
-    }
-}
-
 if (-not $SkipRun) {
-    Invoke-Skill -Folder $OutDir -Step 'quit' -PptArgs @('quit') | Out-Null
-    Start-Sleep -Milliseconds 700
-    Stop-StrayWpp
+    $src = Join-Path $OutDir 'source.pptx'
+    $tpl = Join-Path $OutDir 'template.pptx'
+    if (Test-Path -LiteralPath $src) {
+        Invoke-Skill -Folder $OutDir -Step 'stale-close' -PptArgs @('close', '-Doc', $src, '-Discard') | Out-Null
+    }
     if (Test-Path -LiteralPath $OutDir) { try { Remove-Item -Recurse -Force -LiteralPath $OutDir } catch { } }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     & $PythonExe (Join-Path $Root 'make_master_deck.py') --out $OutDir | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'make_master_deck.py failed' }
-
-    $src = Join-Path $OutDir 'source.pptx'
-    $tpl = Join-Path $OutDir 'template.pptx'
     Invoke-Skill -Folder $OutDir -Step 'open' -PptArgs @('open', '-Doc', $src) | Out-Null
 
     # ---- inventory
@@ -134,8 +124,6 @@ if (-not $SkipRun) {
     Invoke-Skill -Folder $OutDir -Step 'rebase' -PptArgs @('master', '-Doc', $src, '-Action', 'rebase', '-Path', $tpl, '-Out', $outDeck) | Out-Null
 
     Invoke-Skill -Folder $OutDir -Step 'close' -PptArgs @('close', '-Doc', $src, '-Save') | Out-Null
-    Invoke-Skill -Folder $OutDir -Step 'quit2' -PptArgs @('quit') | Out-Null
-    Stop-StrayWpp
 
     # readable copies
     Copy-Item -LiteralPath $src -Destination (Join-Path $OutDir 'source.plain.pptx') -Force

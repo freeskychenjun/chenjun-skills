@@ -101,6 +101,18 @@ internal static partial class Program
         catch (Exception) { return null; }
     }
 
+    /// <summary>Save-as moves the journal with the document to its new normalized path.</summary>
+    private static void MoveState(string oldPath, string newPath)
+    {
+        if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath)) return;
+        if (string.Equals(FullPathOf(oldPath), FullPathOf(newPath), StringComparison.OrdinalIgnoreCase)) return;
+        Dictionary<string, object> state = LoadState(oldPath);
+        if (state == null) return;
+        state["path"] = newPath;
+        File.WriteAllText(StatePath(newPath), Json.Write(state), new UTF8Encoding(false));
+        try { File.Delete(StatePath(oldPath)); } catch (Exception) { }
+    }
+
     private static void SaveState(string docPath, Signature now, string cmd)
     {
         Dictionary<string, object> prior = LoadState(docPath);

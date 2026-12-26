@@ -1,15 +1,15 @@
 # 典型工作流（详解）
 
 > 本文件是 SKILL.md 里各工作流的完整版：命令、要点、实测坑。按需读，不必从头到尾。
-> 顺序建议：定位（search/read）→ 改（revise/format/…）→ 核对（render）→ 交付（save/close/解密提醒）。
+> 顺序建议：定位（search/read）→ 改（revise/format/…）→ 核对（render）→ 交付（按用户要求 save，默认 finish -Doc 留窗；仅明确要求时 close，未保存关闭只用 -Save/-Discard；加密限制仅在确认环境或返回明确提示时说明）。
 
 ## 1. 读一遍并核对版式
 
 ```powershell
-<skill>\scripts\word.ps1 status
-<skill>\scripts\word.ps1 open -Doc "D:\报告\某报告.docx" -Show
-<skill>\scripts\word.ps1 read -Doc "D:\报告\某报告.docx" -From 1 -Count 120
-<skill>\scripts\word.ps1 render -Doc "D:\报告\某报告.docx" -Page 1 -To 3 -Out "D:\报告\_pages"
+<skill>\scripts\woc.ps1 word status
+<skill>\scripts\woc.ps1 word open -Doc "D:\报告\某报告.docx" -Show
+<skill>\scripts\woc.ps1 word read -Doc "D:\报告\某报告.docx" -From 1 -Count 120
+<skill>\scripts\woc.ps1 word render -Doc "D:\报告\某报告.docx" -Page 1 -To 3 -Out "D:\报告\_pages"
 ```
 
 看图时按这几项过：表格是否出框/掉到下一页、图题表题是否贴着自己的图表、有没有整段空行或半空页、修订红字与批注气泡是否在预期段落。（`render` 用的是打印视图的页面图元，**不是**截图，窗口在后台也出图。）
@@ -18,9 +18,9 @@
 
 ```powershell
 # 全文找词，直接拿段落号和上下文（不用一页页 read）
-<skill>\scripts\word.ps1 search -Doc "D:\报告\某报告.docx" -Text "孔口高程" -Max 20
+<skill>\scripts\woc.ps1 word search -Doc "D:\报告\某报告.docx" -Text "孔口高程" -Max 20
 # 只在某个样式里找（如只搜标题）
-<skill>\scripts\word.ps1 search -Doc "D:\报告\某报告.docx" -Text "概况" -Style "标题 1"
+<skill>\scripts\woc.ps1 word search -Doc "D:\报告\某报告.docx" -Text "概况" -Style "标题 1"
 ```
 
 - 返回 `hits`（每条带 para/style/inTable/at/context）、`totalHits`、`truncated`；命中多时先看 context 区分，再 `read -From <para> -Count 1` 取全文。
@@ -30,7 +30,7 @@
 ### 用户说"改我选中的这段"：`selection`
 
 ```powershell
-<skill>\scripts\word.ps1 selection -Doc "D:\报告\某报告.docx"
+<skill>\scripts\woc.ps1 word selection -Doc "D:\报告\某报告.docx"
 ```
 
 - 返回选中文本 + 覆盖的段落号（`paras`/`fromPara`/`toPara`/`style`/`inTable`），光标未选时报光标所在段（length 0）。
@@ -51,7 +51,7 @@
 2. 造 items：能 `replace` 就 `replace`（只产生字符级删/插，最贴近润色）；**只有整段重构才用 `set_text`**（会产生整段删+插，用户不好逐字看）。
 3. items 写成 UTF-8 的 JSON 文件，`revise` 一次提交。
 4. `render` 抽 1–2 页看修订落点（改动后 WPS 视图会跳回光标，别指望"跟着滚"）。
-5. 用户看过再 `save`；保存后按铁律 5 提醒密文。
+5. 用户看过再 `save`；保存后仅在已确认透明加密环境或返回明确提示时说明交付限制（见 [encryption.md](encryption.md)），未确认时不推断加密。
 
 ## 4. 校审批注（`comment` + `render` 复核）
 
@@ -65,7 +65,7 @@
 ## 5. 统一字体（`font`）
 
 ```powershell
-<skill>\scripts\word.ps1 font -Doc "D:\报告\某报告.docx" -Name 仿宋
+<skill>\scripts\woc.ps1 word font -Doc "D:\报告\某报告.docx" -Name 仿宋
 ```
 
 - 覆盖**正文（含表格）、各节页眉页脚、浮动文本框**；中英文与符号一起改（`NameFarEast`/`Name`/`NameAscii`/`NameOther` 都设）。
@@ -77,15 +77,15 @@
 ## 6. 一键排版（`format` + `style` + `page`）
 
 ```powershell
-<skill>\scripts\word.ps1 status
+<skill>\scripts\woc.ps1 word status
 # 全文正文：仿宋小四、首行缩进 2 字符、1.5 倍行距、两端对齐
-<skill>\scripts\word.ps1 format -Doc "D:\报告\某报告.docx" -Font 仿宋 -Size 12 -FirstLineIndent 2 -LineSpacing 1.5 -Align justify
+<skill>\scripts\woc.ps1 word format -Doc "D:\报告\某报告.docx" -Font 仿宋 -Size 12 -FirstLineIndent 2 -LineSpacing 1.5 -Align justify
 # 一级标题：黑体三号、加粗、段前后距、左对齐、不分首行缩进、段前分页
-<skill>\scripts\word.ps1 style -Doc "D:\报告\某报告.docx" -Style "标题 1" -Font 黑体 -Size 16 -Bold -Align left -FirstLineIndent 0 -SpaceBefore "12pt" -SpaceAfter "6pt"
+<skill>\scripts\woc.ps1 word style -Doc "D:\报告\某报告.docx" -Style "标题 1" -Font 黑体 -Size 16 -Bold -Align left -FirstLineIndent 0 -SpaceBefore "12pt" -SpaceAfter "6pt"
 # 页面：A4、页边距、页脚居中页码
-<skill>\scripts\word.ps1 page  -Doc "D:\报告\某报告.docx" -Paper A4 -Top 2.54 -Bottom 2.54 -Left 3.17 -Right 2.54 -PageNumber center
+<skill>\scripts\woc.ps1 word page  -Doc "D:\报告\某报告.docx" -Paper A4 -Top 2.54 -Bottom 2.54 -Left 3.17 -Right 2.54 -PageNumber center
 # 复核
-<skill>\scripts\word.ps1 render -Doc "D:\报告\某报告.docx" -Page 1 -To 3 -Out "D:\报告\_pages"
+<skill>\scripts\woc.ps1 word render -Doc "D:\报告\某报告.docx" -Page 1 -To 3 -Out "D:\报告\_pages"
 ```
 
 要点：
@@ -98,13 +98,13 @@
 
 ```powershell
 # 建表：数据走 JSON 文件（UTF-8），三线表 + 表头跨页重复 + 表题
-<skill>\scripts\word.ps1 table -Doc "D:\报告\某报告.docx" -Para 120 -Data "D:\报告\表1.json" -Borders three-line -HeaderRow -Caption "主要水文特征值"
+<skill>\scripts\woc.ps1 word table -Doc "D:\报告\某报告.docx" -Para 120 -Data "D:\报告\表1.json" -Borders three-line -HeaderRow -Caption "主要水文特征值"
 # 改已有表：全框线、按窗口自适应、行不跨页
-<skill>\scripts\word.ps1 table -Doc "D:\报告\某报告.docx" -Table 1 -Borders grid -Autofit window -KeepTogether
+<skill>\scripts\woc.ps1 word table -Doc "D:\报告\某报告.docx" -Table 1 -Borders grid -Autofit window -KeepTogether
 # 给已有表补题注（域，自动编号）
-<skill>\scripts\word.ps1 caption -Doc "D:\报告\某报告.docx" -Para 120 -Label 表 -Title "主要水文特征值" -Above
+<skill>\scripts\woc.ps1 word caption -Doc "D:\报告\某报告.docx" -Para 120 -Label 表 -Title "主要水文特征值" -Above
 # 插图（带图题，图题在下）
-<skill>\scripts\word.ps1 picture -Doc "D:\报告\某报告.docx" -Path "D:\报告\图1.png" -Para 90 -Width "12cm" -Caption "工程位置示意"
+<skill>\scripts\woc.ps1 word picture -Doc "D:\报告\某报告.docx" -Path "D:\报告\图1.png" -Para 90 -Width "12cm" -Caption "工程位置示意"
 ```
 
 - `表1.json` 形如 `{"data":[["断面名称","集水面积(km²)"],["白沙","1560"]]}`；也接受不带外层对象的裸数组。
@@ -117,13 +117,13 @@
 
 ```powershell
 # 文首插目录（一级到三级），自动刷新
-<skill>\scripts\word.ps1 toc -Doc "D:\报告\某报告.docx" -Title 目录 -Levels 3
+<skill>\scripts\woc.ps1 word toc -Doc "D:\报告\某报告.docx" -Title 目录 -Levels 3
 # 参考文献列表（JSON 字符串数组）
-<skill>\scripts\word.ps1 reference -Doc "D:\报告\某报告.docx" -Action list -Items "D:\报告\refs.json" -Heading 参考文献
+<skill>\scripts\woc.ps1 word reference -Doc "D:\报告\某报告.docx" -Action list -Items "D:\报告\refs.json" -Heading 参考文献
 # 在正文某段末加引用上标 [1,2,5]
-<skill>\scripts\word.ps1 reference -Doc "D:\报告\某报告.docx" -Action cite -Para 208 -Numbers "1,2,5"
+<skill>\scripts\woc.ps1 word reference -Doc "D:\报告\某报告.docx" -Action cite -Para 208 -Numbers "1,2,5"
 # 让 WPS 窗口滚到第 208 段
-<skill>\scripts\word.ps1 view -Doc "D:\报告\某报告.docx" -Para 208
+<skill>\scripts\woc.ps1 word view -Doc "D:\报告\某报告.docx" -Para 208
 ```
 
 - 目录**依赖标题样式**：文档里没有「标题 1/2/3」的段落，目录就是空的——先 `style` 或在 WPS 里给标题套样式。
@@ -135,11 +135,11 @@
 
 ```powershell
 # 改完正文、存盘之前：刷新页码、目录、题注、引用
-<skill>\scripts\word.ps1 fields -Doc "D:\报告\某报告.docx"
+<skill>\scripts\woc.ps1 word fields -Doc "D:\报告\某报告.docx"
 # 改一个表格单元格（带格式）
-<skill>\scripts\word.ps1 cell -Doc "D:\报告\某报告.docx" -Table 1 -Row 1 -Col 2 -Text "集水面积(km²)" -Font 宋体 -Size 10.5 -Align center
+<skill>\scripts\woc.ps1 word cell -Doc "D:\报告\某报告.docx" -Table 1 -Row 1 -Col 2 -Text "集水面积(km²)" -Font 宋体 -Size 10.5 -Align center
 # 一次插入多段（干净写入，不是修订），带样式与格式
-<skill>\scripts\word.ps1 insert -Doc "D:\报告\某报告.docx" -Para 40 -Where after -Items "D:\报告\新增.json"
+<skill>\scripts\woc.ps1 word insert -Doc "D:\报告\某报告.docx" -Para 40 -Where after -Items "D:\报告\新增.json"
 ```
 
 - `insert` 的 items：`[{"text":"第一段","style":"正文","font":"仿宋","size":12,"firstLineIndent":2}, ...]`；`-Text` 可直接插一段。
@@ -154,13 +154,13 @@ Agent 接管一段 → 人裁决/手改 → Agent 读人的结果继续。四个
 
 ```powershell
 # ① 开工前先拍快照（记下"我接手时文档长什么样"）
-<skill>\scripts\word.ps1 snapshot -Doc "D:\报告\某报告.docx" -Tag round1
+<skill>\scripts\woc.ps1 word snapshot -Doc "D:\报告\某报告.docx" -Tag round1
 # ② 干活……（revise / format / table …）
 # ③ 人介入之后：看他改了什么、还剩多少修订没裁决
-<skill>\scripts\word.ps1 diff      -Doc "D:\报告\某报告.docx" -Since round1
-<skill>\scripts\word.ps1 revisions -Doc "D:\报告\某报告.docx"
+<skill>\scripts\woc.ps1 word diff      -Doc "D:\报告\某报告.docx" -Since round1
+<skill>\scripts\woc.ps1 word revisions -Doc "D:\报告\某报告.docx"
 # ④ 收尾：写一份人看得懂的交接单在文档旁边
-<skill>\scripts\word.ps1 handoff -Doc "D:\报告\某报告.docx" -Note "本轮润色 12 段，其中 3 段改了数据表述，待你确认"
+<skill>\scripts\woc.ps1 word handoff -Doc "D:\报告\某报告.docx" -Note "本轮润色 12 段，其中 3 段改了数据表述，待你确认"
 ```
 
 - **`snapshot`**：存每段文本到 `%LOCALAPPDATA%\wps-word-cooperate\snapshots\`（**不写进用户文档目录**）；`-Tag` 起名，`last` 指最新一份。**跨机器/交给别人接力**时加 `-Out <路径>`（如文档旁边 `<名>.snapshot-round1.json`），把快照随文档一起带走；diff 时用 `-Since <该路径>`（带 `-Out` 的快照不参与 `last`）。
@@ -205,13 +205,13 @@ Agent 接管一段 → 人裁决/手改 → Agent 读人的结果继续。四个
 
 ```powershell
 # 1) 只读侦察：一条命令给全（表结构/题注/边框/列宽/风险/编号提议/正文引用）
-office.ps1 word table -Doc $DOC -Action plan
+woc.ps1 word table -Doc $DOC -Action plan
 # 2) （可选）人确认编号映射：把 plan 里 renumber.approved 改成 true 再传回
-office.ps1 word table -Doc $DOC -Action normalize -Plan approved-plan.json -DryRun   # 先看要改哪些
+woc.ps1 word table -Doc $DOC -Action normalize -Plan approved-plan.json -DryRun   # 先看要改哪些
 # 3) 一次改到位：题注外提（尽力而为，见 12.3；分节符在表前会报 needsHuman）→ 空白统一 → 重编号 → 加粗边框（列宽快照/恢复）→ 跨页表头 → 自检
-office.ps1 word table -Doc $DOC -Action normalize -Plan approved-plan.json
+woc.ps1 word table -Doc $DOC -Action normalize -Plan approved-plan.json
 # 4) 表级复核：只渲该表所跨页（不再整页翻）
-office.ps1 word render -Doc $DOC -Table 9 -Out .\check -Width 1300
+woc.ps1 word render -Doc $DOC -Table 9 -Out .\check -Width 1300
 ```
 
 `normalize` **默认只改 plan 判定未达标的表**；整条命令一个撤销单元、逐表隔离、**不 save**（保存永远是人裁决的最后一步）。
@@ -270,7 +270,7 @@ office.ps1 word render -Doc $DOC -Table 9 -Out .\check -Width 1300
 ### 12.6 题名做进了第 1 行（单表手工）
 
 ```powershell
-office.ps1 word table -Doc $DOC -Action caption -Table 1 -Borders thick
+woc.ps1 word table -Doc $DOC -Action caption -Table 1 -Borders thick
 ```
 
 一条命令完成三件事，**顺序由命令内部保证**（顺序错了会丢题名或白干）：
@@ -284,8 +284,8 @@ office.ps1 word table -Doc $DOC -Action caption -Table 1 -Borders thick
 ### 12.7 跨页却没重复表头（单表手工）
 
 ```powershell
-office.ps1 word table -Doc $DOC -Action header-repeat          # 全文档，迭代到稳定
-office.ps1 word table -Doc $DOC -Action header-repeat -Table 6 -Row 2   # 强制 2 行表头
+woc.ps1 word table -Doc $DOC -Action header-repeat          # 全文档，迭代到稳定
+woc.ps1 word table -Doc $DOC -Action header-repeat -Table 6 -Row 2   # 强制 2 行表头
 ```
 
 **必须迭代**：设了重复会让续页多出表头行 → 分页位移 → 原本一页放得下的表变成跨页 → 又冒出新的待补表。实测 22 张 → 又冒 6 张 → 稳定，共 3 轮；命令自动跑到稳定，返回 `passesUsed` 与 `multipageStillMissing`（应为 0，非 0 就加 `-Passes`）。
@@ -297,7 +297,7 @@ office.ps1 word table -Doc $DOC -Action header-repeat -Table 6 -Row 2   # 强制
 ### 12.8 全文档边框加粗（单表/少量表手工）
 
 ```powershell
-office.ps1 word table -Doc $DOC -Borders thick        # 不带 -Table = 所有表
+woc.ps1 word table -Doc $DOC -Borders thick        # 不带 -Table = 所有表
 ```
 
 一次 COM 遍历 + 单个撤销记录（85 张表约十几秒）。**不要**逐张调（85 次进程附着 ≈ 4–5 分钟）。回读：四个外边 `[1,12]`（1.5 pt）、两条内线 `[1,4]`（0.5 pt）。
@@ -307,7 +307,7 @@ office.ps1 word table -Doc $DOC -Borders thick        # 不带 -Table = 所有�
 ### 12.9 删行
 
 ```powershell
-office.ps1 word table -Doc $DOC -Action rows -Table 2 -Row 3
+woc.ps1 word table -Doc $DOC -Action rows -Table 2 -Row 3
 ```
 
 返回 `rowsBefore/rowsAfter` 与删后的首行文本。删行会连同文字一起删（等同退格），删前想留内容先 `cell` 读出来。
@@ -318,7 +318,7 @@ office.ps1 word table -Doc $DOC -Action rows -Table 2 -Row 3
 
 - `page -Doc $DOC` 的查询模式会报每节 `pageNumbers`（`startNumberRaw` / `restartAtSectionRaw` / `firstDisplayedPage`），断号一眼看出；
 - `page -PageNumberStart none` 会尝试清掉"本节重新编号"，但 **WPS 常常做不到**（`RestartNumberingAtSection` 读回 `null`；写 `StartingNumber = 0` 会理解成"从 0 开始"，写 `-1` 会把分页搞乱）——命令会**明说失败**，别硬试；
-- 可行路线：关闭文档（不保存）→ 改 `word/document.xml` 删掉多余节的 `pgNumType@w:start`（保留第一节的 `start="1"`）→ 重新 `open` → 导出 PDF 逐页取页码验证连续 → `fields` 刷目录 → `save`。导出 PDF 落盘即密文，要先用 `decrypt-office-pdf` 解密再读。
+- 可行路线：关闭文档（不保存）→ 改 `word/document.xml` 删掉多余节的 `pgNumType@w:start`（保留第一节的 `start="1"`）→ 重新 `open` → 导出 PDF 逐页取页码验证连续 → `fields` 刷目录 → `save`。导出 PDF 是否加密取决于部署环境；仅在已确认透明加密环境或返回明确提示时按单位批准流程处理（见 [encryption.md](encryption.md)）。
 
 
 ---
@@ -334,9 +334,9 @@ office.ps1 word table -Doc $DOC -Action rows -Table 2 -Row 3
 | **掉下来（要修）** | 普通 `3`/`2`，无任何格式 | 格式过滤 `Font.Superscript = 0` 命中 |
 
 ```powershell
-office.ps1 word unit -Doc $DOC                      # 体检
-office.ps1 word unit -Doc $DOC -Apply               # 修（一次撤销记录）
-office.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用的单位（笔误别往这里加）
+woc.ps1 word unit -Doc $DOC                      # 体检
+woc.ps1 word unit -Doc $DOC -Apply               # 修（一次撤销记录）
+woc.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用的单位（笔误别往这里加）
 ```
 
 ### 13.1 为什么不是"查找替换一把梭"
@@ -391,14 +391,14 @@ office.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用�
 1. **`status`** —— 说清在哪个实例、哪份文档上动手。
 2. **`open -Doc <路径>`** —— 自动把窗口标签改成 `〔AI接管中〕 报告.docx`（纯窗口状态，不写文档；WPS 12 的标签页从右截断，标记必须放前面——后缀在长文件名上会被整段吃掉）；返回值里 `hint.caption` / `hint.captionSet` 就是取证。只读文档自动标成 `〔AI接管中·只读〕`，因为写命令本来就会被 `READONLY` 拒绝。
 3. **`hint -Doc <路径> -Toast`** —— 弹 6 s 托盘气泡："已接管《报告.docx》：我会把改动做成修订或批注，你随时可以接受或拒绝。"（`-Sound` 加提示音、`-HintTag` 换标签文字）。长任务中途报进度用 `hint -Text "正在核对第 5 节的表格" -Quiet`：表格侧状态栏会显示这行字，**Writer 侧 WPS 不渲染状态栏**（实测截图仍是页面/字数），Word 报进度只能靠气泡（别用 -Quiet）与标签页标记。
-4. **要常驻进度就加 `-Tray`**（v1.12）—— `hint -Doc X -Text "正在核对第 3 节" -Quiet -Tray`：托盘出现橙色「AI」图标，悬停 `〔AI接管中〕 报告.docx · 正在核对第 3 节`，右键「结束协作：还原标题标记」。`finish`/`close`/`-Clear` 会自动移除，忘关也会 4 小时自灭。
+4. **要常驻进度就加 `-Tray`**（v1.12）—— `hint -Doc X -Text "正在核对第 3 节" -Quiet -Tray`：托盘出现橙色「AI」图标，悬停 `〔AI接管中〕 报告.docx · 正在核对第 3 节`，右键「结束协作：还原标题标记」。`finish -Doc`/`close -Doc`/`-Clear` 会自动移除，忘关也会 4 小时自灭。
    - 新图标默认在「^」溢出区（Windows 行为）：要告诉用户拖到任务栏一次；`hint` 返回里的 `tray.note` 就是这句话。
    - 用户中途关掉文档：图标约 10 s 内自己消失（RestartManager 判定文件已不被占用，实测 Word 9.6 s / Excel 8.6 s / PPT 7.4 s）；`save -As` 会重指路径。
    - PPT 侧尤其值得开——它没有可写标题、没有状态栏，托盘是常驻信号（v1.27 起还有每页的页面标记）。
-5. **收尾** —— `finish` / `close` 自动还原标题与状态栏并移除托盘图标；漏了就 `hint -Clear`。`status` 的 `caption` / `hinted` 可随时核对。
+5. **收尾** —— 默认 `finish -Doc <路径>` 保持文档打开并还原标题与状态栏、移除托盘图标；只有用户明确要求关闭时才 `close -Doc <路径>`（未保存关闭仅 `-Save` 或 `-Discard`）。漏了就 `hint -Clear`。`status` 的 `caption` / `hinted` 可随时核对。
 
 - Word / Excel 的标记全是**窗口状态**：不进修订、不写文件、不改变 `saved`；`tests/word/check_hint.py` 专门断言"段落数不变、无新增修订"。
-- **PPT 有两层标记（v1.26 / v1.27，v1.28 定策略）**：① 窗口标题（Win32 `SetWindowText` 打在真实窗口框 `PP12FrameClass` 上）——**只有任务栏 / Alt+Tab 看得见**，因为 WPS 演示的标签页是自绘的；② **每页右上角的「〔AI接管中〕」橙色药丸**（形状名 `woc-ai-takeover-mark`，`hint -SlideMark` 显式开启 / `-NoSlideMark` 移除）——唯一"界面里看得见"的通道，编辑视图和放映都显示。页面标记是**内容**：用户自己 Ctrl+S 会存进文件，所以 ①默认**不贴**（`hint` 零改动，`inAppHint` 提示怎么开）；②`save`/`export` 落盘前剥离、写完补回；③`hint -Clear`/`finish`/`close` 逐页删除；④**万一被 Ctrl+S 存进去，下一条命令自动修复**：helper 记着"贴标记那一刻的文件 mtime/size"，发现文件被保存过就 剥离→重存→贴回，返回 `badgeRepaired:true`（只读文件 `badgeDirty`、重存失败 `badgeRepairFailed`）。
+- **PPT 有两层标记（v1.26 / v1.27，v1.28 定策略）**：① 窗口标题（Win32 `SetWindowText` 打在真实窗口框 `PP12FrameClass` 上）——**只有任务栏 / Alt+Tab 看得见**，因为 WPS 演示的标签页是自绘的；② **每页右上角的「〔AI接管中〕」橙色药丸**（形状名 `woc-ai-takeover-mark`，`hint -SlideMark` 显式开启 / `-NoSlideMark` 移除）——唯一"界面里看得见"的通道，编辑视图和放映都显示。页面标记是**内容**：用户自己 Ctrl+S 会存进文件，所以 ①默认**不贴**（`hint` 零改动，`inAppHint` 提示怎么开）；②`save`/`export` 落盘前剥离、写完补回；③`hint -Clear`/`finish -Doc`/`close -Doc` 逐页删除；④**万一被 Ctrl+S 存进去，下一条命令自动修复**：helper 记着"贴标记那一刻的文件 mtime/size"，发现文件被保存过就 剥离→重存→贴回，返回 `badgeRepaired:true`（只读文件 `badgeDirty`、重存失败 `badgeRepairFailed`）。
 - **修复路径的实测坑**：用户 Ctrl+S 之后，**本进程内存里的形状列表可能已经和文件不同步**（用裸 COM `Presentation.Save()` 复现：保存后 `read` 看不到徽章，但重开文件徽章确实在）。所以修复不能依赖"内存里还能找到徽章"——必须**照常 `Save()` 一次**让文件与内存一致（内存无徽章 → 文件被写成干净版），再重新贴回并更新记录。`tests/ppt/check_hint.py` 的 P6 就是这条链路的回归（裸 COM 保存 → 下一条命令 `badgeRepaired` → 重开文件确认干净）。
 - **页面标记不能做在母版上**：实测母版形状在页面形状之下，封面那种满版大图会把它整片盖住（第一版踩过，渲染图上一个像素都看不见）⇒ 逐页贴、置顶。
 - **读侧必须跳过页面标记**：`read`/`search`/`snapshot`/`diff`/`check`/`replace`/`outline` 全部按形状名排除，否则它会变成"正文新增文字"、"字号 10.9pt 过小"、"对比度 2.85:1"之类的假问题（实测未排除时 `check` 在 19 页稿上多报 37 条）。`read` 每页用 `takeoverBadge:true` 告知。
@@ -408,7 +408,7 @@ office.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用�
 
 ### 14.1 租约：接管标记不可能比 agent 活得久（v1.35）
 
-背景（2026-11-05 用户反馈）：agent 接管后**退出 AI 会话**，窗口标签仍长期显示「〔AI接管中〕」。原因是标记只有"显示"、没有生命周期——唯一会清它的是 agent 自己调 `finish` / `close` / `hint -Clear`，会话一断就无人清（现场实测：16:52 打开的 deck 到 17:30 还顶着前缀，`WppHelper.exe --serve` 仍常驻，但已无命令进来）。
+背景（2026-11-05 用户反馈）：agent 接管后**退出 AI 会话**，窗口标签仍长期显示「〔AI接管中〕」。原因是标记只有"显示"、没有生命周期——唯一会清它的是 agent 自己调 `finish -Doc` / `close -Doc` / `hint -Clear`，会话一断就无人清（现场实测：16:52 打开的 deck 到 17:30 还顶着前缀，`WppHelper.exe --serve` 仍常驻，但已无命令进来）。
 
 现在标记是**租约**：
 
@@ -416,11 +416,11 @@ office.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用�
 - 等请求的空档 **≤5 s** 检查一次，超过 `WOC_HINT_LEASE_MS`（默认 **120 s**）没有新命令 ⇒ 还原所有仍挂着的标记（Word/Excel 标题与状态栏、PPT 标题前缀与页内药丸、托盘图标），三端同一套 `shared/HintLease.cs` + `PipeServer`；
 - helper 退出（租约过期、`serve -Action stop`、最后一份文档关闭）也会**先还原再退出**；**v1.36 起租约过期后 helper 直接退出**（不再空挂 20 分钟），包装器在下一条命令前用 ping 探活、没了就重新拉起——所以"AI 走了"与"自动化客户端走了"现在同时发生；
 - **业务命令前自愈隐藏窗口（v1.36）**：WPS 自己的关闭路径崩溃后可能留下 `Application.Visible=false`、文档子窗口全隐藏的状态（外框还在、内容全灰 = 用户说的"卡死"）。`HandleRequest` 在 `EnsureHint` 前调 `HealWindow()`：app 被隐藏且有文档 ⇒ `Visible=true` + 激活活动文档/窗口；**AI 下一条命令（甚至 `status`）即可恢复**；
-- **陈旧 COM 引用自恢复（v1.36）**：`App()` 复用缓存前先 `StillAlive()` 探活（`Workbooks/Documents/Presentations.Count`），只有断开类 HRESULT 才丢弃重连；`close` 关最后一份文档 / `quit` 后 `_app = null`；
+- **陈旧 COM 引用自恢复（v1.36）**：`App()` 复用缓存前先 `StillAlive()` 探活（`Workbooks/Documents/Presentations.Count`），只有断开类 HRESULT 才丢弃重连；`close` 关最后一份文档或内部实例退出后 `_app = null`；
 - **只清显示、不清意图**：Word/Excel 的 `hint-state-<app>.json`、PPT 的 `ppt-title-hint.json` 保留，下一条命令开头的 `EnsureHint` / `EnsureTitleMarker` 会自动补标 ⇒ 暂停超过 2 分钟的协作，回来后标记会自己回来；
-- 真正结束一轮协作仍用 `finish` / `close` / `hint -Clear`（它们清意图，之后不再自动补标）；`open -NoHint` 同样清意图；
+- 真正结束一轮协作仍用 `finish -Doc <路径>` / `close -Doc <路径>` / `hint -Clear`（它们清意图，之后不再自动补标；`finish -Doc` 保持文档打开）；`open -NoHint` 同样清意图；
 - 覆盖范围：`WOC_NO_DAEMON=1` 的一次性模式没有常驻进程跑定时器，仍只有显式收尾（这也是它只适合 A/B 的原因）；HealWindow 在一次性模式下同样生效；
-- 验收：`tests/<app>/check_hint_lease.py`（租约调到 4 s，断言 标记 → 静默 → 消失 → helper 退出（`serve status` 的 `running:false`）→ 命令 → 回来 → `serve stop` → 消失 → `finish` 清意图）；`tests/excel/check_window_heal.py`（隐藏 app → `read` → 可见性恢复）。
+- 验收：`tests/<app>/check_hint_lease.py`（租约调到 4 s，断言 标记 → 静默 → 消失 → helper 退出（`serve status` 的 `running:false`）→ 命令 → 回来 → `serve stop` → 消失 → `finish -Doc` 清意图）；`tests/excel/check_window_heal.py`（隐藏 app → `read` → 可见性恢复）。
 
 ## 15. 忙重试与剪贴板礼仪（v1.32 基础设施，用户看不见但会感觉到）
 
@@ -434,7 +434,7 @@ office.ps1 word unit -Doc $DOC -Apply -Units "s2"          # 追加真实使用�
 
 - 以前：用户在打字 → 命令**立刻** `BUSY`（或干等到 `TIMEOUT`）→ 只能重试。
 - 现在：先自动等 ≤6 s；用户停手了就**直接成功**，返回里看不出区别。
-- 仍报 `BUSY` 说明真的忙了 6 s 以上：**先问用户 / 稍等再重试**，不要连发同一批（每次都会白等 6 s）。`batch` 里某条 op 等满 6 s 会让整批顺延——"等"仍比"整批失败"划算。
+- 仍报 `BUSY` 说明真的忙了 6 s 以上：**先问用户 / 稍等再重试**，不要连发同一批（每次都会白等 6 s）。技能内写批次要加 `-StopOnError`；某条失败即停止后续写入，不盲目重发（见 [SKILL.md](../SKILL.md)）。
 - 码表补了 `0x800AC472`（Excel/ET 的忙变体）与 `0x80010001`（Word 侧原来缺），所以"忙"基本都归到 `BUSY`；`COM_ERROR` 现在更值得当"真的出错"看。
 
 自检：设 `WOC_MSGFLT_DEBUG=1` 跑任意命令，stderr 会多一行 `woc-msgfilter: CoRegisterMessageFilter -> 0x00000000 (replaced=no)`；`0` 就是注册成功。
@@ -454,3 +454,60 @@ Excel `render` / `render -Overview` / `render -IncludeCharts`、PPT `render` / `
 3. 只保证"内容回来了"，**不保证跨应用的格式细节**（Excel 富文本粘到 Word 里样式仍按目标应用走）。验证就 `Get-Clipboard` 看内容，别对每种格式都作承诺。
 
 取舍说清（别对外承诺过头）：如果用户恰好在我们"复制 → 清空"那几百毫秒里复制，他的内容仍会丢（上游 dsh-office 同样如此）；这条窗口没有消除，只是从"每次渲染必丢"缩到"极窄竞态"。
+
+
+---
+
+## 16. 从入口拆出的 Word 典型工作流补充
+
+## Word 典型工作流（详见 reference/workflows.md）
+
+1. **读+核对版式**：`status` → `open -Show` → `read` → `render`（看表格出框/图表贴题/空段半空页）。
+2. **定位**：`search -Text` 拿段落号与上下文（全文找词，取代一页页 `read` 翻）；用户说"就改我选中的那段"时用 `selection` 直接拿他选中的段落号。
+3. **润色**：`search`/`read` 拿锚点 → 造 items（`replace` 优先）→ `revise` → 比对 `textAfter` → `render` 抽查 → 用户看过再 `save`。
+4. **校审批注**：`audit` 机械检查 → `read` 被点名段自己判断 → `comment -Items` 一次落批注 → `render` 复核气泡 → `save`。
+5. **统一字体**：`font -Name 仿宋`（看 `readBack` 回读是否落上）。
+6. **一键排版**：先 `style` 后 `format`，再 `page`；排版前后各 `render`；别开 `-Track`。
+7. **表格/题注/图片**：`table`（三线表+表头跨页）/ `caption`（SEQ 域，表上图下）/ `picture`（插后必 render）。
+8. **目录/引用**：`toc`（依赖标题样式）/ `reference list+cite` / 交付前 `fields` 刷全部域。
+9. **协作接力（核心用法）**：每轮 `snapshot` → 干活 → 人裁决 → `diff`+`revisions` 读结果 → `handoff` 交接单。跨机器接力用 `snapshot -Out` 把快照随文档带走。写命令结果里的 `changedOutside` = 文档被人动过，先 `diff` 再继续。
+10. **表格编号/题注体检（先查再改）**：`captions -Doc X` 一条命令出清单 + 判定，**不要**用 `audit`/全篇 `read` 去凑（实测差 40 倍）。
+    - 先看 `summary`：`duplicates`（重号）、`sequenceGaps`（同节跳号，`missing` 给缺的号）、`formats`（点分/短横混用）、`spaces`（表号与题名之间空格不一）、`positions`（表内/表外混用）、`uncaptioned`（缺题注）、`unresolvedReferences`（悬空引用）。
+    - 再看 `issues[].suggest` 照改：改号用 `revise`（题注段号就在 `issues[].para`）；表格改动本身用 `table -Action caption` / `-Action rows`；改完 `fields` 刷域式题注。
+    - `tables[].para` 是每张表的起始段号，可以直接 `read -From <para-3> -Count 6` 看题注上下文。
+11. **批量整理表格（中文报告高频）——v1.33 起一条命令**：**先 `table -Action plan`，再 `table -Action normalize`**，最后 `render -Table n` 看一张表级图后 `save`。
+    - `plan`（只读，一条命令给全）：每表题注位置/页码、边框是否达标、`tblStyle`/`tblW`/`gridCols`/列宽/字号、`risks[]`（表内题名 `captionInFirstRow`、边框未达标 `bordersNotThick`、表前断点 `breakBefore`、无样式 `noStyle`、无 `tblBorders` `noBorders`、宽度是百分比 `pctWidths`、列宽超版心 `gridOverflow`、跨页缺表头）+ 题注清单/正文表号引用/重编号提议。**这些字段以前只能自己解 XML 才看到，别再去解密读 XML**。
+    - 编号语义要人拍板：`renumber.items[]` 给的是"按出现顺序+引用指向"的**候选**映射，`duplicates`/`ambiguous` 非空时不要自动改；人确认后把 `approved:true` 的 plan 文件喂 `normalize -Plan <file>`。
+    - `normalize`（默认只改 plan 判定未达标的表）：题注外提（**尽力而为、不承诺**：回读「题注页码 == 表起始页」通过才保留；普通段落后、手动分页符前的表通常可提；**表前是分节符时 WPS 无法在断点后造正文段 → 报 `needsHuman`，不重试**）→ 题注空白统一（默认 `-Gap 2`，只统一「编号与题名」之间，不擅改「表2.1.1」这种标签-编号间距）→ 可选重编号 → 加粗边框（WordOpenXML 列宽快照/恢复，本来达标的表跳过）→ 跨页表头 → 自检；**逐表隔离**（一张失败不回滚其它）、整条命令一个撤销单元、**绝不隐式 save**。先 `-DryRun` 看一眼要改哪些表。
+    - 复核：`render -Table n`（只渲该表所跨页，不再整页翻）+ `plan` 再跑一次比 before/after；`verification` 里 `captionInFirstRow`/`bordersNotThick`/`multipageWithoutHeaderRepeat`/`captionPageMismatch`/`widthsChanged` 都应归零。
+    - 只有"单点小活"（就一张表、只提题名）才用逐条命令：`table -Action caption -Table n -Borders thick` / `-Action header-repeat` / `-Action rows`。
+    - 细节、失败码与实测数字见 [reference/workflows.md](workflows.md) 的「表格整备」一节。
+12. **单位上标批量修（几百页报告的常见活）**：`unit -Doc X` 先看体量 → `unit -Doc X -Apply` 一键修（已正确的跳过）→ `render` 抽 1–2 页确认 → `save`。
+    - 判据：`unit` 的 `plainDigitHits` − `unicodeOk` 不等于坏例数，**坏例数以 `-Apply` 返回的 `fixed` 为准**（只有 Find 能看到 run 格式，文本层分不出"真掉"和"格式上标"）。
+    - `skippedSamples` 里若出现疑似真单位，用 `-Units` 补上重跑；若是英文词（`item3`、`com2`）则不用管。
+    - **`scriptPages` 先看**：命中脚本页（公文模板/脚本说明）时命令已整段跳过，若它恰好是你要修的那几页，只能人工处理（那里的 `m2`/`km2` 是变量名）。
+    - **`fragments` / `looseFragments` / `suspects` 三样都必须看一遍**：`fragments` 多半是**模板/脚本示例里的变量名**（`km2 = 1`、`<m1，m2，m3>`），`looseFragments` 是缺基名的形态（`n2`、`n3`，常是 `m2`/`m3` 打错），`suspects` 是疑似笔误（面积表里的 `km3` 多半该是 `km2`）。**这三类一律只报不改**——自动改会把变量名/笔误变成"看起来是对的"上标，比不改更糟。报给作者确认后再用 `revise`/`cell` 处理。
+    - 若 `fixed` 明显少于预期（例如只剩个位数），先看 `skipped.assignment/isolated`：说明命中多半在模板示例或表格标题里，符合预期。
+    - 全文见 [reference/workflows.md](workflows.md) 的「单位上标批量修」一节。
+13. **反悔**：自己刚写完且无 `changedOutside` 时 `undo -Count N`（排版批=1 步）。
+14. **写公式（LaTeX，v1.29）**：`read` 定位段号 → `formula -Para N -Expect "<段首>" -Latex "..."`（行内式）；要编号的独立公式用 `-Display -Number "3"`。**含 `^` `{}` `\` 的 LaTeX 一定用单引号**，或整批走 `-Items <json>`。插完 `read` 一眼（公式在 `text` 里显示为数学字符，另有 `omaths` 计数）→ `render` 抽一页看分式/根号/上下标是否成形。支持的子集与不支持清单见 [reference/word-quirks.md](word-quirks.md) 末节——**不支持的命令会直接报 `MATH_UNSUPPORTED` 并点名**，别反复试。
+15. **加脚注**：`footnote -Action insert -Para N -Expect "<段首>" [-Find "<锚词>" -Where after] -TextFile <txt>`（中文正文走文件）→ `footnote -Action list` 拿 `i` → 要改 `edit -Index i -Expect "<原文开头>"`，要删 `delete -Index i`。**不要**用"上标数字 + 页脚手写"伪造脚注：那不是原生脚注，增删后编号必错、也不会随页面重排。
+16. **交付前过全稿**：`render -Overview -Page 1 -To 18`（≤18 页/次，一张图 6 页）→ 看总览图挑可疑页 → `render -Page n -Width 1100` 放大 → 再 `save`。
+17. **排版收尾：填留白**：全稿写完、图表都插好之后跑一次 `fillgaps -DryRun` 看它会搬哪几段（返回 `moves[].gap` 是那一页底部的空白大小）→ 没意见就 `fillgaps` 实跑 → `render` 看 `moves[].page` 那几页。表格跨页被劈开、行落单时先 `table -KeepTogether -Table n`（它会逐行回读，`ok:false` 就是 WPS 没接受）。**注意**：`fillgaps` 只搬正文段、绝不越过标题；表格前会留一个空段；`moved:0` 说明这稿没有值得填的留白，不是失败。
+
+
+## 17. Word 长任务的上下文纪律（原入口节，实测教训）
+
+## Word 长任务的上下文纪律（v1.33，2026-11-03 实测）
+
+> 背景：一份 29 页/14 表的报告做「题注编号 + 表名外提 + 加边框」，旧做法用了 **127 次工具调用 / 88.6 分钟**。拆开看：**工具只跑了 8.8 分钟（10%），79.7 分钟（90%）在等模型**；其中 57.8 分钟是每步重读 21.8 万 token 上下文的**首字延迟**（prompt <150k 时 TTFT 4.6 s，>300k 时 60 s，峰值 94 s；相关系数 0.83）。**真正贵的是「步数 × 每步上下文」，不是 COM 慢。** 文档涨 1 万 token，后面每一步都变慢。
+> 纪律比命令更重要：把 127 次调用里 56 次（42.2 分钟）的试错绕路消掉，比把命令改快 2 倍更值钱。下面每条都带本次实测代价，违反哪条会在复盘里被点名。
+
+1. **先 `table -Action plan` 再动手**，plan 的结论直接驱动后续入参。本次 13:20 的 `scan` 已报出「6 张边框未达标、T7 内线 9999999、T9 题名在首行」，13:46 仍 14 张一起改——"侦察结论没被消费"代价 **38.2 分钟（43% 墙钟）**。
+2. **别读 helper 源码猜参数**。本次 31 次 `Select-String/read/grep/Get-ChildItem` 打在 `.cs`/`word.ps1` 上 = **15.4 分钟**；答案本来就在命令返回码里（`ANCHOR_MISSING` 等错误已写清原因与出路）。要新能力就提需求改命令，不要在会话里考古。
+3. **别为拿列宽/样式/分节符自己解 XML**。本次 3 次旧解密流程（92.3 s，占工具时间 17%）+ 4 个自写脚本 = **26.4 分钟**；这些现在是 `plan` 的返回字段（`gridCols`/`tblW`/`tblStyle`/`risks[].breakBefore`）。
+4. **`E_FAIL` 出现一次就换机制，不要试第三种写法**。表 2.1.9 题注外提失败后连试 5 条路径 = **14.7 分钟**；正确动作是查 plan 的 `breakBefore`/`captionMoveRisk`，能外提就走 `normalize`，不能就报工单。
+5. **别全量下笔，只改"未达标清单"**。本次只需改 6 张却改了 14 张 → 无法定位/无法单表回退 → 整体回滚重做，**37.6 分钟排查 + 17.9 分钟作废**。`normalize` 默认就只改未达标表，别再手工 `-Borders thick` 一把梭。
+6. **别反复整页 render 看同一页**。本次 18 次 `read_image`、`page-17` 看了 7 次 ≈ **8.4 分钟**；现在用 `render -Table n` 只出该表那几页，一次一张图看完就够。
+7. **回滚用「`close -Doc <路径> -Discard` 后重新 `open`」或单表快照，不要叠 `undo`**。本次 4 次 `undo` 后原稿 2 条批注丢了 1 条、段落数 4069→4066；`undo` 不分作者。
+8. **返回体与 reasoning 都会进下一次 prompt**：本次工具结果占上下文增量 46.8%、自己的 reasoning 回灌 41.4%。所以：命令返回要精简（必要时 `-DryRun` 先看摘要）、别写长推理、同一事实别重复查。

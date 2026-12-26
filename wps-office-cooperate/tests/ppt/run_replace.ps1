@@ -112,9 +112,9 @@ function Publish-DeckForCheck {
     <# Leaves a readable copy next to the deck as deck.plain.pptx.
        On this machine WPS writes .pptx transparently encrypted, and the only way to
        read it back is the disguised reader from the decrypt skill.  That reader is a
-       single-instance app: a leftover one from an earlier run blocks the next call
-       forever, so kill any stray one first (only the disguised copy, never a real
-       PowerPoint the user has open). #>
+       single-instance app: a leftover one from an earlier run may block the next call.
+       This test never kills processes to clear it; it leaves the leftover untouched
+       rather than guessing which WPS instance belongs to the test. #>
     param([string]$DeckPath)
     $folder = Split-Path -Parent $DeckPath
     $plain = Join-Path $folder 'deck.plain.pptx'
@@ -130,10 +130,6 @@ function Publish-DeckForCheck {
     elseif (Test-Path -LiteralPath $DecryptScript) {
         # The disguised reader's folder is a Chinese name on this machine; build the wildcard
         # from code points so this file stays pure ASCII (PS 5.1 reads BOM-less .ps1 as ANSI).
-        $disguise = [string][char]0x53F3 + [char]0x952E + [char]0x89E3 + [char]0x5BC6
-        Get-Process powerpnt -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -like ('*' + $disguise + '*') } |
-            ForEach-Object { Write-Host '    killing a stray disguised powerpnt'; Stop-Process -Id $_.Id -Force }
         & powershell -NoProfile -ExecutionPolicy Bypass -File $DecryptScript $plain | Out-Null
     }
     else {
@@ -215,23 +211,13 @@ $scenarios = @(
 )
 
 if (-not $SkipRun) {
-    # The suite owns WPS Presentation: an instance left over from an interrupted run
-    # still holds the previous fixtures open, so start from a clean one.
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt quit | Out-Null
-    for ($i = 0; $i -lt 20; $i++) {
-        if ((Get-WpsCount) -eq 0) { break }
-        Start-Sleep -Milliseconds 500
+    # Close only leftovers of this suite's own fixtures; never quit or kill a user instance.
+    foreach ($staleScenario in $scenarios) {
+        $staleDeck = Join-Path (Join-Path $OutDir $staleScenario.Name) 'deck.pptx'
+        if (Test-Path -LiteralPath $staleDeck) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt close -Doc $staleDeck -Discard | Out-Null
+        }
     }
-    # `quit` only quits the instance the helper attached to; a second headless one would
-    # keep the fixtures locked.  Kill only windowless instances - never a deck the user
-    # has open (that one has a title).
-    if ((Get-WpsCount) -gt 0) {
-        Get-Process wpp -ErrorAction SilentlyContinue |
-            Where-Object { -not $_.MainWindowTitle } |
-            ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch { } }
-        Start-Sleep -Milliseconds 500
-    }
-    Write-Host ("wpp.exe before: {0}" -f (Get-WpsCount))
     foreach ($scenario in $scenarios) {
         if ($Only.Count -gt 0 -and ($Only -notcontains $scenario.Name)) { continue }
         Write-Host ("-- {0}" -f $scenario.Name) -ForegroundColor Cyan
@@ -276,8 +262,6 @@ if (-not $SkipRun) {
             Write-Host ("    deck for check: {0}" -f $how)
         }
     }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $Ppt quit | Out-Null
-    Write-Host ("wpp.exe after: {0}" -f (Get-WpsCount))
 }
 
 Write-Host ''

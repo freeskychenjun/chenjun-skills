@@ -91,7 +91,7 @@ def main():
     try:
         shutil.copyfile(src, COPY)
     except PermissionError:
-        run("close", "-Doc", str(COPY))
+        run("close", "-Doc", str(COPY), "-Discard")
         shutil.copyfile(src, COPY)
 
     run("serve", "-Action", "reset")
@@ -121,7 +121,7 @@ def main():
     app = (r.get("result") or {}).get("app") or {}
     ok &= check("status app.visible is true", app.get("visible") is True, app)
 
-    run("close", "-Doc", str(COPY))
+    run("close", "-Doc", str(COPY), "-Discard")
     run("serve", "-Action", "reset")
     print("RESULT:", "ALL PASS" if ok else "FAILURES PRESENT")
     return 0 if ok else 1
