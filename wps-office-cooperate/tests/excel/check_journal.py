@@ -31,7 +31,7 @@ fails = []
 
 
 def run(*args, timeout=300):
-    cmd = ["powershell", "-NoLogo", "-NoProfile", "-Mta", "-ExecutionPolicy", "Bypass", "-File", WOC] + list(args)
+    cmd = ["powershell", "-NoLogo", "-NoProfile", "-Mta", "-ExecutionPolicy", "Bypass", "-File", WOC] + list(map(str, args))
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     try:
         return json.loads(p.stdout.strip())
@@ -156,6 +156,12 @@ try:
     check("fill restore puts 200 cells back", r.get("ok") and res.get("restored") == 200, res.get("restored"))
     v = values_of("Data", "Data!E1:E3")
     check("E2 empty again", empty(v[1][0]), v[1][0])
+    # The previous restore emptied E51. Refill before testing a conflict.
+    r = run("excel", "fill", "-Doc", doc, "-Sheet", "Data", "-Range", "E2:E201", "-Formula", "=A2+100")
+    pre3 = (r.get("result") or {}).get("preSnapshot") or {}
+    check("fresh conflict journal", r.get("ok") and pre3.get("completed") is True, r)
+    e51 = values_of("Data", "Data!E51:E51")[0][0]
+    check("E51 has the formula result before conflict", isinstance(e51, dict) and str(e51.get("v")) == "150" and e51.get("f") == "=A51+100", e51)
     # one cell of that range changed by hand afterwards: the whole range is protected
     check("human edit inside the journalled range", run("excel", "write", "-Doc", doc, "-Sheet", "Data", "-Cell", "E50", "-Value", "7").get("ok"))
     r = run("excel", "restore", "-Doc", doc, "-Since", pre3.get("path"))
@@ -215,7 +221,11 @@ try:
     check("journal from another workbook is refused", r.get("ok") is False and (r.get("error") or {}).get("code") == "JOURNAL_MISMATCH", r)
     r = run("excel", "diff", "-Doc", other, "-Since", conflict_batch)
     check("diff with another workbook's journal is refused", r.get("ok") is False and (r.get("error") or {}).get("code") == "JOURNAL_MISMATCH", r)
-    v = values_of("Other", "Other!B2:B2")
+    r = run("excel", "read", "-Doc", other, "-Sheet", "Other", "-Range", "Other!B2:B2")
+    res = r.get("result") or {}
+    actual = (res.get("book") or {}).get("path", "")
+    check("readback targets the other workbook", os.path.normcase(actual) == os.path.normcase(other), actual)
+    v = res.get("values") or []
     check("other workbook cells untouched", str(v[0][0]) == "1", v[0][0])
 
     # ---- legacy journal (no identity / no post-write evidence): preview only
@@ -289,6 +299,14 @@ try:
     except Exception:
         pass
 finally:
+    # An exception before the ordinary close calls must not leave fixtures open.
+    for name in ("journal.xlsx", "other.xlsx", "big.xlsx"):
+        path = os.path.join(WORK, name)
+        if os.path.isfile(path):
+            try:
+                run("excel", "close", "-Doc", path, "-Discard")
+            except Exception as exc:
+                print("cleanup warning", name, exc)
     shutil.rmtree(WORK, ignore_errors=True)
 
 print("\n%s (%d failed)" % ("JOURNAL TEST PASS" if not fails else "JOURNAL TEST FAIL: " + ", ".join(fails), len(fails)))

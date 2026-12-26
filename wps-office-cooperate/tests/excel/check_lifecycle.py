@@ -39,7 +39,7 @@ if ($Action -eq 'open') {
 
 def run(*args, timeout=300):
     p = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(EXCEL), *args],
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(EXCEL), *map(str, args)],
         capture_output=True, timeout=timeout,
     )
     out = p.stdout.decode("utf-8", "replace").strip()
@@ -55,7 +55,7 @@ def raw_com(action, path, progid="KET.Application"):
         COM_PS.write_text(COM_SCRIPT, encoding="utf-8")
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(COM_PS),
                     "-Action", action, "-ProgId", progid, "-Path", str(path)],
-                   capture_output=True, timeout=120)
+                   capture_output=True, timeout=120, check=(action == "open"))
 
 
 def check(label, cond, detail=""):
@@ -113,7 +113,10 @@ def main():
     cleanup()
     ok = True
     try:
-        for p in (A, B, C, D, F, G, STRANGER):
+        # G is a SaveAs destination. Pre-creating it prompts for overwrite in WPS.
+        if G.exists():
+            raise RuntimeError("save-as destination still exists after cleanup")
+        for p in (A, B, C, D, F, STRANGER):
             build(p)
 
         print("== E1 open A and B, B has unsaved content ==")
@@ -179,10 +182,15 @@ def main():
         r = run("quit")
         ok &= check("quit refused while B is unsaved", r.get("ok") is False and (r.get("error") or {}).get("code") == "QUIT_REFUSED", r)
         ok &= check("B still open after refused quit", bool(status_for(B)))
-        run("close", "-Doc", str(B), "-Discard")
-        ok &= check("B closed explicitly", not status_for(B))
+        # Keep the COM instance alive until the outside file has been opened.
         raw_com("open", STRANGER)
         time.sleep(0.5)
+        if not status_for(STRANGER):
+            raise RuntimeError("untracked fixture was not opened")
+        run("close", "-Doc", str(B), "-Discard")
+        ok &= check("B closed explicitly", not status_for(B))
+        if not check("untracked fixture present before quit", bool(status_for(STRANGER))):
+            raise RuntimeError("untracked fixture missing before quit")
         r = run("quit")
         ok &= check("quit refused with an untracked workbook open", r.get("ok") is False and (r.get("error") or {}).get("code") == "QUIT_REFUSED", r)
         ok &= check("stranger still open after refused quit", bool(status_for(STRANGER)))

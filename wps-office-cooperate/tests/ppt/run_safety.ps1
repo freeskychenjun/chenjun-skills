@@ -127,11 +127,12 @@ if (-not $SkipRun) {
         Check ((Get-Prop $r.Json 'ok' $false) -eq $true) 'open -Create creates a new deck'
         Check ([string](Get-Prop $r.Json.result 'how') -eq 'created') 'response says how:created'
         Check (Test-Path -LiteralPath $newDeck) 'new deck file exists'
-        $hashBefore = (Get-FileHash -LiteralPath $newDeck -Algorithm SHA256).Hash
         $r = Invoke-Ppt $OutDir 'create-open-again' @('open', '-Doc', $newDeck, '-Create', '-NoHint')
         Check (-not (Get-Prop $r.Json 'ok' $true)) 'open -Create refuses an already open deck'
         $r = Invoke-Ppt $OutDir 'create-close' @('close', '-Doc', $newDeck, '-Discard')
         Check ((Get-Prop $r.Json 'ok' $false) -eq $true) 'clean new deck closes'
+        # WPS locks the newly created presentation while it is open.
+        $hashBefore = (Get-FileHash -LiteralPath $newDeck -Algorithm SHA256).Hash
         $r = Invoke-Ppt $OutDir 'create-exists' @('open', '-Doc', $newDeck, '-Create', '-NoHint')
         Check (-not (Get-Prop $r.Json 'ok' $true)) 'open -Create refuses an existing file'
         Check ((Get-Prop (Get-Prop $r.Json 'error') 'code') -eq 'FILE_EXISTS') 'existing file error is FILE_EXISTS' ([string](Get-Prop (Get-Prop $r.Json 'error') 'code'))

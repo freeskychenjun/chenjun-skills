@@ -607,7 +607,7 @@ Write-Host ""
 $checkArgs = @($CheckData, '--work', $OutDir)
 if ($fileOracle) { $checkArgs += '--files'; $checkArgs += $fileRoot }
 if (-not $fileOracle) { $checkArgs += '--skip-file' }
-if ($skipReason) { $checkArgs += '--skip-reason'; $checkArgs += $skipReason }
+if ($skipReason) { $checkArgs += ('--skip-reason=' + $skipReason) }
 & $PythonExe @checkArgs
 $checkExit = $LASTEXITCODE
 

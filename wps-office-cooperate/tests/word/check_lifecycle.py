@@ -43,7 +43,7 @@ if ($Action -eq 'open') {
 
 def run(*args, timeout=300):
     p = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WORD), *args],
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WORD), *map(str, args)],
         capture_output=True, timeout=timeout,
     )
     out = p.stdout.decode("utf-8", "replace").strip()
@@ -59,7 +59,7 @@ def raw_com(action, path, progid="KWPS.Application"):
         COM_PS.write_text(COM_SCRIPT, encoding="utf-8")
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(COM_PS),
                     "-Action", action, "-ProgId", progid, "-Path", str(path)],
-                   capture_output=True, timeout=120)
+                   capture_output=True, timeout=120, check=(action == "open"))
 
 
 def check(label, cond, detail=""):
@@ -191,10 +191,15 @@ def main():
         r = run("quit")
         ok &= check("quit refused while B is unsaved", r.get("ok") is False and (r.get("error") or {}).get("code") == "QUIT_REFUSED", r)
         ok &= check("B still open after refused quit", bool(status_for(B)), status_for(B))
-        run("close", "-Doc", str(B), "-Discard")
-        ok &= check("B closed explicitly", not status_for(B))
+        # Keep the COM instance alive until the outside file has been opened.
         raw_com("open", STRANGER)
         time.sleep(0.5)
+        if not status_for(STRANGER):
+            raise RuntimeError("untracked fixture was not opened")
+        run("close", "-Doc", str(B), "-Discard")
+        ok &= check("B closed explicitly", not status_for(B))
+        if not check("untracked fixture present before quit", bool(status_for(STRANGER))):
+            raise RuntimeError("untracked fixture missing before quit")
         r = run("quit")
         ok &= check("quit refused with an untracked document open", r.get("ok") is False and (r.get("error") or {}).get("code") == "QUIT_REFUSED", r)
         ok &= check("stranger still open after refused quit", bool(status_for(STRANGER)), status_for(STRANGER))
