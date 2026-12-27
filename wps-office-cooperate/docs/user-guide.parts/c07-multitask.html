@@ -1,0 +1,121 @@
+<section class="chapter" id="multitask">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Multi-task · One Writer</div>
+    <h2>多任务与长文档</h2>
+    <p class="chapter-sub">一次给十件事，不是开十个窗口各改各的，而是「并行规划、合并写回、只有一个写者」。</p>
+  </header>
+
+  <p class="lead">
+    一份上百页的报告，用户一口气提十条要求：改表述、统一单位、整表格、补题注、调版式……
+    一件件做会很慢，因为每一步都在等模型，而模型每一步都要重读越来越长的上下文。
+    所以这套 skill 的做法是：<b>先冻结一份全稿，再并行规划，最后合并成一批一次性写回</b>。
+  </p>
+
+  <h3>为什么不是「多开几个 agent 同时改」</h3>
+  <p>
+    WPS 的 COM 接口是全局串行的，同一实例上的写操作永远排队——多开 agent 不会提高写入吞吐，只会互相抢锁。
+    并行的价值在<b>思考</b>：让多个子任务同时读切片、同时想改写方案，而落笔只有一个写者。搞反了就会出现下面这些事故：
+  </p>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>错误做法</th><th>会发生什么</th></tr></thead>
+      <tbody>
+        <tr><td>几个进程同时 <code>revise</code> 同一份文档</td><td>互相 <code>BUSY</code>，锚点被对方的修订挤得漂移，最后整批回滚</td></tr>
+        <tr><td>同一段被两个子任务各写一条 item</td><td>第二条报「could not place the edit」，整个合并批次回滚</td></tr>
+        <tr><td>先改文本、后插表格</td><td>插入表格会让后面所有段号漂移，后续锚点全对不上（<code>ANCHOR_MISSING</code>）</td></tr>
+        <tr><td>每一步都 <code>read</code> 全稿</td><td>上下文越滚越大，首字延迟从几秒涨到一分钟（实测 TTFT 与 prompt 大小相关系数 0.83）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>四步流程</h3>
+  <ol class="steps">
+    <li>
+      <b>冻结现场</b>
+      <p>确认状态、打开、存一份快照，再拿全稿段表（只取编号、文本、样式，跳过表格单元格）：</p>
+<pre class="code"><code>Woc word status
+Woc word open    -Doc $doc
+Woc word snapshot -Doc $doc -Tag pre
+Woc word read    -Doc $doc -Count 0 -SkipTableCells</code></pre>
+    </li>
+    <li>
+      <b>切分，并行规划</b>
+      <p>按章节（标题样式）切成若干片，每个子任务只拿到自己那一片和改写规则，<b>不碰 COM、不调 skill</b>，只产出 <code>task-*.json</code>：</p>
+<pre class="code"><code>Woc word tasks -Read read.json -Ranges ranges.json -Styles "标题 1" -Out ranges.json
+Woc word tasks -Read read.json -Ranges ranges.json -Out work      # 切出切片
+# 子任务并行产出 work\task-01.json … work\task-08.json</code></pre>
+      <p class="small">子任务的输入只有切片 + 规则，所以它们的思考可以真正重叠；这也是并行唯一有意义的地方。</p>
+    </li>
+    <li>
+      <b>合并（带护栏）</b>
+      <p>按段合并，并用 <code>expect</code>、数字多重集、相似度三道 guard 拦下「改多了 / 改错了 / 把数字弄丢了」：</p>
+<pre class="code"><code>Woc word tasks -Action merge -Read read.json -TaskFiles work -Out work
+# 产物：work\merged.json</code></pre>
+    </li>
+    <li>
+      <b>单写者提交</b>
+      <p>按固定顺序落笔：表格结构 → 文本批 → 格式 → 单位 → 批注，多章节从后往前；能合并成一次进程启动就合并：</p>
+<pre class="code"><code>Woc word tasks -Action plan -Merged work\merged.json -Ranges ranges.json -Doc $doc -Out work -BatchOps
+Woc word batch -Ops work\batch-ops.json -Doc $doc</code></pre>
+    </li>
+  </ol>
+
+  <div class="callout warn">
+    <p><b>三条不会变的铁律：</b>① 写回只有一个写者（父代理），子任务永远不落笔；② 同一段只能有一条 item，且优先 <code>replace</code>（<code>set_text</code> 会丢 run 级格式）；③ 会让段号变化的操作先跑（表格结构、插入/删除段落），跑完重新读一遍再提交文本与批注。</p>
+  </div>
+
+  <h3>什么时候值得上这套</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>任务规模</th><th>建议</th></tr></thead>
+      <tbody>
+        <tr><td>十几段小修</td><td>直接一条 <code>revise</code>，不要引入多任务</td></tr>
+        <tr><td>数百段正文润色 / 逐条校审</td><td>值得：切分 + 并行规划 + 合并，通常能把这轮从「上百步」压到「个位数步」</td></tr>
+        <tr><td>Word / Excel / PPT 多份文档一起改</td><td>用 <code>tasks-session.ps1 plan</code> 排波次：同文档串行、跨文档并行（≤3）</td></tr>
+        <tr><td>只读体检（题注、单位、机械规则）</td><td>不需要多任务：<code>captions</code> / <code>audit</code> / <code>unit</code> 本来就是一条命令出全稿结论</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>长文档的上下文纪律（实测代价）</h3>
+  <p>
+    一次 29 页 / 14 张表的报告做「题注编号 + 表名外提 + 加边框」，旧做法花了 <b>127 次工具调用 / 88.6 分钟</b>。
+    拆开看：工具只跑了 <b>8.8 分钟（10%）</b>，<b>79.7 分钟（90%）在等模型</b>——其中 57.8 分钟是每步重读 21.8 万 token 上下文的
+    首字延迟（prompt &lt;150k 时 4.6 秒，&gt;300k 时 60 秒，峰值 94 秒）。<b>贵的是「步数 × 每步上下文」，不是 COM 慢。</b>
+  </p>
+  <div class="cards cols-2">
+    <div class="card">
+      <div class="card-ico">✓</div>
+      <h4>该做的</h4>
+      <ul>
+        <li>先 <code>plan</code> / <code>scan</code> 侦察，让结论直接驱动入参</li>
+        <li>只改「未达标清单」，不做全量下笔</li>
+        <li>命令返回体保持精简，必要时先 <code>-DryRun</code></li>
+        <li>同一事实只查一次，别在推理里反复回放</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="card-ico">✕</div>
+      <h4>别做的</h4>
+      <ul>
+        <li>读 helper 源码猜参数、自己写脚本解 XML 拿列宽</li>
+        <li><code>E_FAIL</code> 出现后连试三种写法（一次就该换机制）</li>
+        <li>反复整页 <code>render</code> 看同一页（用 <code>render -Table n</code>）</li>
+        <li>回滚时叠 <code>undo</code>（可能丢别人的批注）；优先「不保存重开」或单表快照</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>交接与接力</h3>
+  <p>
+    多轮协作或跨人接力时，用快照与交接单把「上一轮改了什么」变成可核对的事实，而不是靠回忆：
+  </p>
+<pre class="code"><code>Woc word snapshot -Doc $doc -Tag r1
+# …改…
+Woc word diff     -Doc $doc -Since last          # 人改的和 Agent 改的都算
+Woc word handoff  -Doc $doc -Note "第三轮：润色 3.1–3.3，补 2 条批注"</code></pre>
+  <ul>
+    <li>跨机器接力：<code>snapshot -Out &lt;路径&gt;</code> 把快照文件随文档一起带走。</li>
+    <li>写命令结果里出现 <code>changedOutside</code>：说明文档在你操作期间被人动过，先 <code>diff</code> 再决定是否继续。</li>
+  </ul>
+</section>

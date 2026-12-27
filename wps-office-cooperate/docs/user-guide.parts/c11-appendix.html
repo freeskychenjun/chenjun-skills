@@ -1,0 +1,131 @@
+<section class="chapter" id="appendix">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Appendix</div>
+    <h2>附录</h2>
+    <p class="chapter-sub">速查卡、环境变量、术语与文件地图。打印这一章，基本够日常用。</p>
+  </header>
+
+  <h3 id="ap-cheat">A · 一页速查</h3>
+<pre class="code"><code># 变量（换成你的安装目录）
+$woc = "C:\Users\Administrator\.agents\skills\wps-office-cooperate\scripts\woc.ps1"
+function Woc { powershell -NoProfile -ExecutionPolicy Bypass -File $woc @args }
+
+# 看现场
+Woc word  status
+Woc word  open    -Doc $doc
+Woc word  read    -Doc $doc -From 1 -Count 60
+Woc word  search  -Doc $doc -Text "关键词"
+
+# 改文字（修订）
+Woc word  revise  -Doc $doc -Items .\revise.json
+Woc word  revisions -Doc $doc -Action list
+
+# 表格整备（先诊断后动手）
+Woc word  table   -Doc $doc -Action plan
+Woc word  table   -Doc $doc -Action normalize -DryRun
+
+# 核对与交付
+Woc word  render  -Doc $doc -Overview -Page 1 -To 18
+Woc word  fields  -Doc $doc
+Woc word  save    -Doc $doc
+Woc word  close   -Doc $doc
+
+# Excel / PPT 把 word 换成 excel / ppt 即可</code></pre>
+
+  <h3 id="ap-matrix">B · 三端能力对照</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>能力</th><th>Word · Writer</th><th>Excel · 表格</th><th>PPT · 演示</th></tr></thead>
+      <tbody>
+        <tr><td>连接与查看</td><td><code>doctor</code> <code>status</code> <code>open</code> <code>read</code> <code>search</code> <code>selection</code></td><td>同左，读工作簿/工作表/区域</td><td>同左，读页面/形状/文本</td></tr>
+        <tr><td>改内容</td><td><code>revise</code>（修订模式）<code>insert</code></td><td><code>write</code> <code>fill</code> <code>replace</code>（直写）</td><td><code>text</code> <code>textbox</code> <code>replace</code>（直写）</td></tr>
+        <tr><td>格式与版式</td><td><code>font</code> <code>format</code> <code>style</code> <code>page</code></td><td><code>format</code> <code>cformat</code> <code>freeze</code> <code>addcol</code></td><td><code>theme</code> <code>master</code> <code>format</code> <code>align</code></td></tr>
+        <tr><td>对象</td><td>表格 <code>table</code>、图片 <code>picture</code>、公式 <code>formula</code>、脚注 <code>footnote</code>、题注 <code>caption</code></td><td>图表 <code>chart</code>、透视表 <code>pivot</code>、表对象 <code>table</code></td><td><code>slide</code> 建页、<code>shape</code> <code>connect</code> <code>chart</code> <code>picture</code> <code>table</code></td></tr>
+        <tr><td>批注</td><td><code>comment</code></td><td><code>comment</code></td><td><code>comment</code></td></tr>
+        <tr><td>核对</td><td><code>audit</code> <code>captions</code> <code>unit</code> <code>render</code></td><td><code>validate</code> <code>render</code> <code>diff</code></td><td><code>check</code> <code>audit</code> <code>render -Overview</code></td></tr>
+        <tr><td>快照与回退</td><td><code>snapshot</code> <code>diff</code> <code>undo</code> <code>handoff</code></td><td><code>snapshot</code> <code>restore</code> <code>diff</code></td><td><code>snapshot</code> <code>restore</code> <code>diff</code></td></tr>
+        <tr><td>收尾</td><td><code>save</code> <code>close</code> <code>finish</code> <code>hint</code> <code>serve</code></td><td>同左</td><td><code>export</code> <code>save</code> <code>close</code> <code>finish</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">每端完整参数见第 4 / 5 / 6 章的「命令速查」；三端共用同一套 JSON 契约、退出码、接管租约与收尾纪律。</p>
+
+  <h3 id="ap-env">C · 环境变量</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>变量</th><th>默认</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>WOC_HINT_LEASE_MS</code></td><td>120000</td><td>接管标记的租约时长（毫秒）；静默超时自动还原</td></tr>
+        <tr><td><code>WOC_HINT_OFF</code></td><td>未设</td><td>设为 1 时完全不碰 WPS 窗口 UI（等价于建 <code>hint-off.txt</code>）</td></tr>
+        <tr><td><code>WOC_NO_DAEMON</code></td><td>未设</td><td>设为 1 退回一次性模式，不起常驻 helper</td></tr>
+        <tr><td><code>WOC_DAEMON_IDLE_MS</code></td><td>由实现决定</td><td>常驻 helper 的空闲退出阈值</td></tr>
+        <tr><td><code>WOC_DAEMON_ONCE</code></td><td>未设</td><td>helper 处理完当前请求即退出（调试用）</td></tr>
+        <tr><td><code>WOC_TRACE</code></td><td>未设</td><td>设为 1 输出 <code>trace-&lt;app&gt;.log</code>（窗口标记/还原/自愈）</td></tr>
+        <tr><td><code>WOC_NO_PARAMCHECK</code></td><td>未设</td><td>跳过包装层参数预校验（高级排查）</td></tr>
+        <tr><td><code>WOC_MSGFLT_DEBUG</code></td><td>未设</td><td>输出 OLE 忙重试的调试信息</td></tr>
+        <tr><td><code>WOC_CLIP_DEBUG</code></td><td>未设</td><td>输出剪贴板看护相关调试信息</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ap-contract">D · 输出契约与退出码</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>输出</th><th>退出码</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>{"ok":true,"result":{...}}</code></td><td>0</td><td>成功</td></tr>
+        <tr><td><code>{"ok":false,"error":{"code","message"}}</code></td><td>2</td><td>业务失败，按 <code>code</code> 处置（第 10 章）</td></tr>
+        <tr><td>检查类命令判定不通过</td><td>3</td><td><code>check</code> / <code>captions</code> 等门禁命令；可直接用于 CI</td></tr>
+        <tr><td>stdout 空 + stderr 宿主文本</td><td>1</td><td>命令名/参数打错（走 <code>woc.ps1</code> 时补 <code>BAD_ARGS</code>）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ap-files">E · 文件地图：想知道细节该读哪份</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>路径</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>SKILL.md</code></td><td>给 AI 的完整说明书：全部命令、参数、铁律、三端工作流（约 840 行）</td></tr>
+        <tr><td><code>README.md</code></td><td>给人看的项目概览、能力清单、快速开始与开发说明</td></tr>
+        <tr><td><code>reference/workflows.md</code></td><td>逐端详细工作流与实测数字</td></tr>
+        <tr><td><code>reference/changelog.md</code></td><td>唯一版本史：每个行为是哪版改的</td></tr>
+        <tr><td><code>reference/word-quirks.md</code> 等</td><td>各端实测坑与判定依据（Word / Excel / PPT）</td></tr>
+        <tr><td><code>reference/ppt-presets.md</code></td><td>8 档预设版式的字段契约</td></tr>
+        <tr><td><code>reference/encryption.md</code></td><td>密文识别、自查与解密路线</td></tr>
+        <tr><td><code>reference/multi-task*.md</code></td><td>多任务模式的设计与三端用法</td></tr>
+        <tr><td><code>tests/run_all.ps1</code></td><td>回归测试入口</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ap-glossary">F · 术语表</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>术语</th><th>在这里的意思</th></tr></thead>
+      <tbody>
+        <tr><td>helper / daemon</td><td>常驻的 C# 进程，持有 COM 连接、收命令、管租约；首次调用自动编译</td></tr>
+        <tr><td>接管标记 / 租约</td><td>窗口标题前的「〔AI接管中〕」。有生命周期：每收一条命令续租，静默超时自动还原</td></tr>
+        <tr><td>修订（track changes）</td><td>Word 的记录层：改动以插入/删除标记保存，可逐条接受或拒绝</td></tr>
+        <tr><td>锚点 / <code>expect</code></td><td>操作前对「目标段应以什么开头」的校验；不符就整批不动，防止改错位置</td></tr>
+        <tr><td>快照（snapshot）</td><td>某一刻全稿文本的副本，用来和之后的文档做 <code>diff</code></td></tr>
+        <tr><td>渲染（render）</td><td>把页面导出成 PNG，用肉眼核对版式，而不是靠想象</td></tr>
+        <tr><td>密文</td><td>透明加密环境下 WPS 落盘的文件形态；头 8 字节为 <code>17DA5FA01633CD9A</code></td></tr>
+        <tr><td>门禁（check）</td><td>交付前的机械检查，发现问题时以退出码 3 表示「不通过」</td></tr>
+        <tr><td>多任务模式</td><td>并行规划 + 合并 + 单写者提交，用于一次处理很多件事</td></tr>
+        <tr><td>一份文档一条通道</td><td>协作期间同一份文件只用本 skill 处理，避免副本分叉与写盘冲突</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ap-version">G · 版本与兼容性</h3>
+  <ul>
+    <li><b>本文对应版本：</b>v1.38（2026-11-05）。行为以仓库 <code>reference/changelog.md</code> 为准。</li>
+    <li><b>环境：</b>Windows 10 / 11；WPS Office 2019 及以上（Word / 表格 / 演示任一）；系统自带 PowerShell 5.1。不需要微软 Office，不需要 Python。</li>
+    <li><b>近期关键变化：</b>v1.35 接管标记改租约；v1.36 隐藏窗口自愈、租约到期 helper 退出；v1.37 <code>hint-off</code> / <code>trace</code> 开关；v1.38 空闲不再持有 COM（关闭文档不再卡十几秒）。</li>
+  </ul>
+
+  <div class="callout tip">
+    <p>这一章建议打印出来贴在显示器边：A 段够日常用，D 段够写脚本用，F 段够跟同事解释「AI 接管中」是什么意思。</p>
+  </div>
+</section>

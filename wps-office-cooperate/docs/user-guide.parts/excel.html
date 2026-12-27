@@ -1,0 +1,552 @@
+<section class="chapter" id="excel">
+  <header class="chapter-head">
+    <div class="chapter-kicker">EXCEL · WPS 表格</div>
+    <h2>Excel：在 WPS 里实时改工作簿</h2>
+    <p class="chapter-sub">你开着 WPS 表格，AI 就在同一份活工作簿上改：写值写公式、整列填充、清洗脏表、做透视表和原生图表，改动当场出现在你眼前的窗口里。表格侧是<strong>直写</strong>、没有修订层，所以每批改动都带锚点校验和快照回滚——改坏了能一键撤回。</p>
+  </header>
+
+  <p class="lead">这一章写给两类人：习惯让 AI 助手代劳的同事，和想把流程固定成命令的高级用户。不用从头背，先看「能做到什么」知道边界，遇到具体活儿再翻「命令速查」和「三个典型场景」。你不需要懂 COM、也不必会写脚本，只要能说清「改哪张表、改成什么、怎么核对」，剩下的交给命令。</p>
+  <p class="lead">入口只有一条——在终端里跑包装脚本，后面跟命令名和参数：</p>
+
+  <pre class="code"><code># 推荐：完整形式，公式里的 = ^ $ 原样到达 WPS
+powershell -NoProfile -ExecutionPolicy Bypass -File &lt;skill&gt;\scripts\woc.ps1 excel &lt;命令&gt; [参数]
+
+# 等价短形式（省掉 app 名和一层包装）
+powershell -NoProfile -ExecutionPolicy Bypass -File &lt;skill&gt;\scripts\excel.ps1 &lt;命令&gt; [参数]</code></pre>
+
+  <div class="callout note">
+    <p><strong>返回什么：</strong>一条命令一段 JSON。<code>{"ok":true,"result":{…}}</code> 是成功，<code>{"ok":false,"error":{"code":"…","message":"…"}}</code> 是失败（退出码 2），失败时先看 <code>code</code> 对号入座「排障」那张表。要是 stdout 一片空白、stderr 里冒 <code>ParameterArgumentValidationError</code>，那是命令名或参数名打错了，跟文档无关。</p>
+  </div>
+
+  <h3 id="excel-abilities">能做到什么</h3>
+
+  <div class="cards cols-3">
+    <div class="card">
+      <div class="card-ico">✍️</div>
+      <h4>批量写值与公式</h4>
+      <p>一次调用写好一片格子（标量值、公式、二维数据块）。带 <code>expect</code> 锚点校验：全批都通过才落笔，中途出错自动回滚，不会留一张改了一半的表。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">⇩</div>
+      <h4>整列填充</h4>
+      <p><code>fill</code> 只在第一格写一次公式，再用 WPS 原生 FillDown 拉满整列——2000 行约 2 秒。返回里直接列出算出错误值的格子（比如 <code>#DIV/0!</code>）。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">🧹</div>
+      <h4>数据清洗</h4>
+      <p><code>read -Profile</code> 先给表做体检：哪列有杂空格、数字/日期被当成文本、有几条重复行。再用 <code>clean</code>／<code>fillblanks</code>／<code>dedupe</code> 定点处理，每步报改了哪些、哪些认不出。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">↕️</div>
+      <h4>排序 · 筛选 · 删行</h4>
+      <p><code>sort</code> 让公式与格式跟着数据一起走；<code>filter</code> 只隐藏不删；<code>deletewhere</code> 按条件真删行，自底向上合并区间一次删完，不留半截。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">📊</div>
+      <h4>透视表</h4>
+      <p>一条命令建透视表，结果网格直接随返回值回来（前 40 行），不用再 <code>read</code> 一遍；日期列还能按 月／季／年 分组汇总。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">🎨</div>
+      <h4>成品感：冻结 · 条件格式 · 验证 · 建表</h4>
+      <p>冻结表头、按阈值给单元格着色、做下拉数据验证、把区域建成带筛选箭头的「表」，一次把交付件的体面做足，不用用户自己再点一遍。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">📈</div>
+      <h4>原生图表</h4>
+      <p><code>chart</code> 建的是 WPS 真图表，不是截图，用户还能继续拖拽编辑。支持组合图 + 次坐标轴（过程线配雨量柱），并回报图表占了哪块区域、跟谁重叠。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">🖼️</div>
+      <h4>批注与出图核对</h4>
+      <p><code>comment</code> 在指定格落批注；<code>render</code> 把指定区域（或整表连图表）出成 PNG——AI 先自己看一遍再交给你确认，不用你截图转述。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">⏪</div>
+      <h4>快照与一键回滚</h4>
+      <p><code>snapshot</code> 存下每张表的值与公式，<code>diff</code> 对账（人改的、AI 改的都算），不满意就 <code>restore</code> 整批撤回，或用 <code>-Cells</code> 只撤点名的那几格。</p>
+    </div>
+  </div>
+
+  <div class="callout tip">
+    <p><strong>要从零做一份新表，用 <code>new</code> 建工作簿</strong>，再用 <code>write</code> 写内容、<code>format</code> 排版、<code>chart</code> 画图——整条链路都在同一个 WPS 窗口里完成，用户能从头看到尾。别用 openpyxl 另行造一份文件再打开。</p>
+  </div>
+
+  <h3 id="excel-commands">命令速查</h3>
+
+  <p class="lead">下表按「你现在想干什么」分组，参数只列最常用的组合，够用不啰嗦。示例为了好读，同一份文件只在第一次写全 <code>-Doc 表.xlsx</code>，后面省略的地方实际操作时要补上。所有命令都接受 <code>-TimeoutSec &lt;秒&gt;</code>（默认 180）；超时返回 <code>TIMEOUT</code>，通常说明 WPS 弹了对话框在等你。</p>
+
+  <p class="lead"><strong>① 打开与查看</strong>——先看清谁在跑、哪份簿开着，再动手。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>doctor</code></td>
+          <td>—</td>
+          <td>自检：WPS 表格的 COM 是否注册、有几个实例、渲染能力、已开着哪些工作簿</td>
+          <td>第一次接触一台机器，先跑它</td>
+        </tr>
+        <tr>
+          <td><code>status</code></td>
+          <td>—</td>
+          <td>列出实例与工作簿（name / path / saved / readOnly / active）和各表概况</td>
+          <td>路径从这里原样复制，别手抄</td>
+        </tr>
+        <tr>
+          <td><code>open</code></td>
+          <td><code>-Doc &lt;路径&gt; [-Show] [-ReadOnly] [-NoHint]</code></td>
+          <td>已经开着就复用，没开就打开；返回每张表的名字与已用区域</td>
+          <td>自动给窗口标题打「〔AI接管中〕」标记；路径不对报 <code>NOT_OPEN</code></td>
+        </tr>
+        <tr>
+          <td><code>new</code></td>
+          <td><code>-Doc &lt;路径&gt; [-Show] [-Overwrite] [-NoHint]</code></td>
+          <td>新建空白工作簿并落盘，按扩展名定格式（.xlsx／.xls／.csv／.xlsm）</td>
+          <td>已存在报 <code>EXISTS</code>、正开着报 <code>IN_USE</code>；<code>-Overwrite</code> 才替换</td>
+        </tr>
+        <tr>
+          <td><code>read</code></td>
+          <td><code>-Doc [(-Sheet 名 | -Range "Sheet1!A1:F40")] [-Profile]</code></td>
+          <td>读整表概览、读一块区域，或给表做数据概况（<code>-Profile</code>）</td>
+          <td>超过 60 行或 15 列自动只回列概况；<code>-Profile</code> 带 LOOK 段，专挑脏数据</td>
+        </tr>
+        <tr>
+          <td><code>search</code></td>
+          <td><code>-Doc -Text &lt;词&gt; [-Sheet] [-Max 50] [-Case]</code></td>
+          <td>跨表搜值和公式，返回命中格</td>
+          <td>定位某一处用这个，别整表 read</td>
+        </tr>
+        <tr>
+          <td><code>selection</code></td>
+          <td><code>-Doc</code></td>
+          <td>读用户当前选中的那块区域（≤400 格带值）</td>
+          <td>用户说「改我选的这块」时用</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="lead"><strong>② 写入与格式化</strong>——改动的主体，也是用到最多的一组。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>write</code></td>
+          <td><code>-Doc -Items &lt;json 文件&gt;</code>；或单格 <code>-Cell B3 -Value x</code> / <code>-Formula "=…"</code></td>
+          <td>批量写值、公式、二维数据块；原子批 + 锚点校验 + 失败逐格还原</td>
+          <td>中文、公式、多格一律走 <code>-Items</code> 文件</td>
+        </tr>
+        <tr>
+          <td><code>fill</code></td>
+          <td><code>-Doc -Range D2:D5000 [-Sheet] -Formula "=B2*C2"</code></td>
+          <td>整列填公式：首格写一次，再原生 FillDown</td>
+          <td>大表必用；返回会点出算出错误值的格</td>
+        </tr>
+        <tr>
+          <td><code>format</code></td>
+          <td><code>-Doc -Range A1:D1 [-Sheet]</code> + 格式项；多区域用分号 <code>"A4:E4;A13:E13"</code>；每块不同格式用 <code>-Items</code></td>
+          <td>字体、字号、颜色、填充、对齐、数字格式、列宽、行高、框线、换行</td>
+          <td>各块并行更省事，别一堆格式项逐格串行</td>
+        </tr>
+        <tr>
+          <td><code>cformat</code></td>
+          <td><code>-Range D2:D500 -Rule "&gt;" -Value 1000 [-FillColor "#FFC7CE"]</code>；<code>-Rule</code> 还认 colorscale／databar／top／bottom／duplicate／unique／blank／formula／between／clear</td>
+          <td>条件格式：阈值、色阶、数据条、前 N、重复值</td>
+          <td>默认带一键清除（<code>-Rule clear</code>）</td>
+        </tr>
+        <tr>
+          <td><code>validate</code></td>
+          <td><code>-Range H2:H200 -List "是,否,待定"</code></td>
+          <td>数据验证（下拉列表）</td>
+          <td>列表 ≤255 字符，值里不能含逗号</td>
+        </tr>
+        <tr>
+          <td><code>table</code></td>
+          <td><code>-Range A1:F21 [-Name 站点表] [-Style TableStyleMedium2]</code></td>
+          <td>把区域建成 ListObject 表（纹行 + 筛选箭头）</td>
+          <td>建表后该区域内不能再 <code>filter</code>（会报拒绝访问）</td>
+        </tr>
+        <tr>
+          <td><code>freeze</code></td>
+          <td><code>-Cell A2</code> / <code>-Action remove</code></td>
+          <td>冻结窗格</td>
+          <td>长表翻页时表头不跑</td>
+        </tr>
+        <tr>
+          <td><code>comment</code></td>
+          <td><code>-Action list</code>；加 <code>-Cell D5 (-Text "短文" | -TextFile 文件)</code>；删 <code>-Action delete -All</code></td>
+          <td>单元格批注的增、查、删</td>
+          <td>中文长批注走文件；写完 <code>render</code> 看角标</td>
+        </tr>
+        <tr>
+          <td><code>sheet</code></td>
+          <td><code>-Action list|add|rename|delete|activate [-Name] [-NewName]</code></td>
+          <td>工作表的增删改名、切换活动表</td>
+          <td><code>activate</code> 能让用户当场看到你切到哪张表</td>
+        </tr>
+        <tr>
+          <td><code>rows</code> / <code>cols</code></td>
+          <td><code>-Action insert|delete -Index N [-Count M]</code></td>
+          <td>插入或删除行／列</td>
+          <td>结构命令没有自动快照，先 <code>snapshot</code></td>
+        </tr>
+        <tr>
+          <td><code>replace</code></td>
+          <td><code>-Find "旧" [-Replace "新"] [-Sheet] [-Column 表头|字母] [-Range] [-Whole] [-MatchCase] [-Regex] [-DryRun] [-Max N] [-All]</code></td>
+          <td>文本替换（内存块替换：块读 → 逐格换 → 只写变化格）</td>
+          <td>公式格永不写、数字/日期格不改文本；先 <code>-DryRun</code> 看清单</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="lead"><strong>③ 数据清洗与分析</strong>——脏表进来、结论出去。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>clean</code></td>
+          <td><code>-Column 表头|字母</code>（或 <code>-Columns "A,C"</code>）<code>[-To number|date|text] [-Casing upper|lower|proper] [-Remove "元,["] [-Map '{"是":"Y"}'] [-Year 2025] [-NoSpaces] [-NumberFormat]</code></td>
+          <td>清洗整列：去杂空格、去字样、统一大小写、取值改名、把「¥1,299／89元／10%」转数字、「2025.03.01／20250301／2025年3月1日」转日期</td>
+          <td>返回每列 changed／notReadable／valuesNow；有公式的列只写非公式格</td>
+        </tr>
+        <tr>
+          <td><code>fillblanks</code></td>
+          <td><code>-Column 水位</code>（或 <code>-Columns</code>）<code>-With 0|above|mean|median|mode</code></td>
+          <td>补空格：填 0、沿用上一行、填均值／中位数／众数</td>
+          <td>报告附表里「同上」的行特别常用</td>
+        </tr>
+        <tr>
+          <td><code>dedupe</code></td>
+          <td><code>[-Columns "站码,日期"] [-Range]</code></td>
+          <td>按关键列去重，相同只留第一行（真删行）</td>
+          <td>会改行号，删前 <code>snapshot</code></td>
+        </tr>
+        <tr>
+          <td><code>deletewhere</code></td>
+          <td><code>-Column 流量 -Cond "&lt;" -Value 0</code>；<code>-Cond blank</code>；<code>-Cond in -InValues "a,b"</code></td>
+          <td>按条件删行，<code>-Cond</code> 认 blank／=／&lt;&gt;／&gt;／&lt;／&gt;=／&lt;=／contains／text／error／in</td>
+          <td>自底向上合并区间一次删；省略 <code>-Column</code> 就是删整行为空的行</td>
+        </tr>
+        <tr>
+          <td><code>sort</code></td>
+          <td><code>-By "流量:desc,站码"</code>（或 <code>-Column 流量 -Order desc</code>）<code>[-NoHeader]</code></td>
+          <td>就地表排序</td>
+          <td>公式与格式随行走，不会错行</td>
+        </tr>
+        <tr>
+          <td><code>filter</code></td>
+          <td><code>-Column 站点 -InValues "外洲,李家渡"</code>；<code>-Column 流量 -Criteria "&gt;1000"</code>；<code>-Action clear</code></td>
+          <td>自动筛选（只隐藏，不删数据）</td>
+          <td>返回 shown／total 两个数字</td>
+        </tr>
+        <tr>
+          <td><code>copy</code></td>
+          <td><code>-Range A1:F21 -To "备份!A1" [-Values]</code></td>
+          <td>整块复制（连公式和格式）；<code>-Values</code> 只固化数值、不重解析文本（<code>20250301</code> 不会变成数字）</td>
+          <td>只做同一本工作簿内的复制</td>
+        </tr>
+        <tr>
+          <td><code>addcol</code></td>
+          <td><code>-Header 流量2 -Formula "=D2*2"</code>（或 <code>-Value 0</code>）<code>[-After 流量] [-NumberFormat] [-Values]</code></td>
+          <td>加一列并整列填满</td>
+          <td>同名表头＝重填该列</td>
+        </tr>
+        <tr>
+          <td><code>pivot</code></td>
+          <td><code>-Range A1:F2000 -Rows 站点 [-Columns 月份] -Agg "流量:sum,水位:average" [-Group "日期:month|quarter|year"] [-Filters] [-SortBy "合计：流量:desc"] [-Name] [-To "某表!A3"]</code></td>
+          <td>建透视表，结果网格直接随返回值回来（前 40 行 × 14 列）</td>
+          <td>源区每列必须有表头；默认落到新表「透视表」的 A3</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="lead"><strong>④ 图表与渲染</strong>——画出来，自己先看一眼。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>chart</code></td>
+          <td><code>-Range 数据区 -Type column|bar|stacked|stackedbar|line|smooth|pie|doughnut|scatter|scatterline|area|radar|combo [-Title] [-XTitle] [-YTitle] [-Secondary "系列名"] [-Labels value|percent] [-Legend bottom|top|left|right] [-AxisMin/-AxisMax] [-Anchor E2] [-Width 480 -Height 300]</code>；另 <code>-Action list [-All]</code>／<code>delete</code>／<code>move</code></td>
+          <td>建原生图表、列当前所有图表、删除或挪位</td>
+          <td>第 1 列是所有系列共用的 X，第 2..N 列各一条系列，第 1 行是系列名；返回图表占用区域与重叠情况</td>
+        </tr>
+        <tr>
+          <td><code>render</code></td>
+          <td><code>-Doc [-Sheet] [-Range] -Out &lt;目录&gt; [-Width 1100] [-IncludeCharts]</code></td>
+          <td>把区域拍成 PNG（走剪贴板），给 AI 自己核对版式</td>
+          <td>有图表的表加 <code>-IncludeCharts</code> 一次拍全；出图前后自动保存/恢复你的剪贴板</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="lead"><strong>⑤ 快照与收尾</strong>——留后路、体面结束。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot</code></td>
+          <td><code>-Doc [-Sheet 名1,名2] [-Out &lt;路径&gt;]</code></td>
+          <td>把工作表的值与公式存成快照</td>
+          <td>默认全部表、默认落 <code>%LOCALAPPDATA%</code>；大表用 <code>-Sheet</code> 限定（没有 <code>-Tag</code>，那是 Word 侧参数）</td>
+        </tr>
+        <tr>
+          <td><code>diff</code></td>
+          <td><code>-Doc [-Since 快照路径 | last]</code></td>
+          <td>和快照对账：哪些格改了、值从什么变成什么</td>
+          <td>你手改的和 AI 改的都算进去，别指望只看 AI 的</td>
+        </tr>
+        <tr>
+          <td><code>restore</code></td>
+          <td><code>-Doc [-Since 快照 | last] [-Cells "Sheet1!C2,Sheet1!E2"] [-KeepExtras]</code></td>
+          <td>一键撤回整批，或用 <code>-Cells</code> 只回滚点名的格</td>
+          <td>只改有差异的格；<code>-Cells</code> 点名的格若快照里没有会被清空</td>
+        </tr>
+        <tr>
+          <td><code>save</code></td>
+          <td><code>-Doc [-As &lt;路径&gt;]</code></td>
+          <td>保存，或另存为交付副本（.xlsx／.xls／.csv／.xlsm；.pdf＝整簿导出 PDF）</td>
+          <td>另存之后按新路径操作，旧路径那份就不归你管了</td>
+        </tr>
+        <tr>
+          <td><code>close</code></td>
+          <td><code>-Doc [-Save]</code></td>
+          <td>关闭工作簿；没有其它工作簿时顺手退出实例，回报剩下几个进程</td>
+          <td>收尾就用它，别留着实例</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="lead">还有几条常配着用的：<code>calc</code> 全簿重算、<code>autofit</code> 列宽行高自适应、<code>batch -Ops ops.json</code> 用一次进程跑完多条命令（5 条约 0.9 秒，但某条失败不会回滚前面成功的，重要批次照样先快照）、<code>quit</code> 关掉该实例全部工作簿并退出（慎用）、<code>finish</code> 托盘气泡加提示音收尾、<code>hint</code> 报进度（表格状态栏能显示）。</p>
+
+  <h3 id="excel-json">请求格式：write 与 format 的 items 怎么写</h3>
+
+  <p class="lead">只有两类命令需要你提供结构化输入：<code>write</code>（写什么）和 <code>format</code>（怎么排版）。它们的 JSON 都写成文件再传给 <code>-Items</code>——<strong><code>-Items</code> 收的是文件路径，不是 JSON 字符串</strong>。把 JSON 拼在命令行里，等于让 cmd／PowerShell 先吃一遍引号和转义，中文和公式十有八九要坏。</p>
+
+  <p class="lead">把它们存成文件，再用 <code>-Items</code> 指过去。先是写值的 <code>write-items.json</code>：</p>
+
+  <pre class="code"><code>{"items":[
+  {"sheet":"数据","cell":"E1","value":"avg"},
+  {"sheet":"数据","cell":"E2","formula":"=AVERAGE(C2:C3)"},
+  {"cell":"'汇总'!A1","value":"合计"},
+  {"sheet":"数据","cell":"F1:G2","values":[[1,2],[3,4]]},
+  {"sheet":"数据","cell":"C2","value":1875.5,"expect":"1850.5"}
+]}</code></pre>
+
+  <p class="lead">一格里只能三选一：<code>value</code> 写标量、<code>formula</code> 写以 <code>=</code> 开头的公式、<code>values</code> 写二维块（<strong>尺寸必须和 <code>cell</code> 指定的区域严格一致</strong>，否则整批不落位）。<code>cell</code> 可以写成 <code>"'汇总'!A1"</code> 直接跨表。</p>
+
+  <p class="lead">再是排版的 <code>format-items.json</code>，每一块带自己的 <code>sheet</code>、<code>range</code> 和格式项：</p>
+
+  <pre class="code"><code>{"items":[
+  {"sheet":"Sheet1","range":"A1:C1","bold":true,"size":"16","fillColor":"#D9E1F2","halign":"center","borders":"grid"},
+  {"sheet":"Sheet1","range":"A2:C5","numberFormat":"0.00","borders":"grid"},
+  {"sheet":"Sheet1","range":"A2:A5","color":"#C00000","bold":true},
+  {"sheet":"Sheet1","range":"A7:C7","font":"黑体","size":"12","italic":true}
+]}</code></pre>
+
+  <p class="lead">字段名和命令行的格式项一一对应：<code>font</code>／<code>size</code>／<code>bold</code>／<code>italic</code>／<code>underline</code>／<code>color</code>／<code>fillColor</code>／<code>halign</code>／<code>valign</code>／<code>wrap</code>／<code>numberFormat</code>／<code>colWidth</code>／<code>rowHeight</code>／<code>borders</code>。想关掉继承来的某项就写 <code>false</code>；<code>range</code> 里还能再用分号并多块，比如 <code>"A4:E4;A13:E13"</code>。</p>
+
+  <div class="callout tip">
+    <p><strong>为什么强烈建议写 <code>expect</code>：</strong>它要求「这一格现在必须还是这个值」，否则整批一条都不改，直接报 <code>ANCHOR_MISSING</code>。这是防错行的：你按 read 出来的样子准备命令，中间用户恰好手动改了、或者你定位错了表，锚点立刻把你拦住，而不是把数据写到隔壁行去。</p>
+  </div>
+
+  <div class="callout warn">
+    <p><strong>别看别的文档学的参数：</strong>命令行里想「关掉某个已经开着的格式」，用的是 <code>-NoBold</code>／<code>-NoItalic</code>／<code>-NoUnderline</code>／<code>-NoWrap</code>，<code>-Bold:$false</code> 在 <code>powershell -File</code> 下过不去。颜色 <code>-Color</code>／<code>-FillColor</code> 从 v1.18 起通道已修正，<code>#FF0000</code> 就是红，早年脚本里颜色反着写的要按新行为重跑。</p>
+  </div>
+
+  <h3 id="excel-scenarios">三个典型场景</h3>
+
+  <h4><span class="pill">场景 1</span> 改一张水位～流量关系表，再加一条关系曲线</h4>
+
+  <p class="lead"><strong>用户这么说：</strong>「这张水位流量表后面再补 3 行实测数据，画条关系曲线，我看看对不对。」</p>
+
+  <ol class="steps">
+    <li><strong>先认门：</strong><code>status</code> 看现在开的是哪份、路径是什么；没开就 <code>open -Doc 表.xlsx -Show</code>，让窗口跳到前台。</li>
+    <li><strong>读定位：</strong><code>read -Doc 表.xlsx -Sheet 水位流量关系</code>，确认表头在第 2 行、数据到第 12 行、序号列在 A。要局部全量就用 <code>-Range "水位流量关系!A1:F15"</code>。</li>
+    <li><strong>写值：</strong>用 <code>write -Doc 表.xlsx -Items .\write-items.json</code> 把 3 行新数据拼成 <code>values</code> 二维块，一次写进 A13:E15；顺手对最后一行的序号加 <code>expect</code>，确认自己没插错位置。</li>
+    <li><strong>加图：</strong><code>chart -Doc 表.xlsx -Action add -Range "B2:C15" -Type scatterline -Title "外洲站水位～流量关系曲线" -XTitle "水位 Z/(m)" -YTitle "流量 Q/(m³/s)" -Anchor G2 -Width 480 -Height 300</code>。B 列当 X（水位）、C 列当 Y（流量），第 1 行取系列名。</li>
+    <li><strong>核对：</strong><code>render -Doc 表.xlsx -Out .\render -IncludeCharts</code>，把整张表连图表拍成一张 PNG，自己先看数字与曲线走势是否合理，再交给用户。</li>
+    <li><strong>交付：</strong>用户点头后 <code>diff</code> 看一眼这次改了哪些格，再 <code>save</code>。</li>
+  </ol>
+
+  <figure class="shot">
+    <img src="docs/video-assets/excel-1.png" alt="WPS 表格里的水位流量关系表与原生折线图" data-img="excel-1">
+    <figcaption>成品长这样：左边 10 行关系数据，右边是 <code>chart</code> 建出来的 WPS 原生图表——用户可以继续拖拽、改配色，不是一张贴图。</figcaption>
+  </figure>
+
+  <div class="callout warn">
+    <p><strong>关系曲线有两个坑：</strong>「所有系列共用第 1 列作为 X」，所以数据区必须把 X 放第 1 列、Y 放第 2..N 列；水位～流量这种成对数据用 <code>scatterline</code>（点＋连线），别用 <code>line</code>（只按序号连线，会把曲线画歪）。另外图表的数据必须和图表在同一张表里，跨表引用在 WPS 上不可靠——真要引用，就在同表右侧放一块辅助数据（标上「绘图数据·勿删」，字号调小）。</p>
+  </div>
+
+  <h4><span class="pill">场景 2</span> 清洗一张脏数据表，再出个汇总</h4>
+
+  <p class="lead"><strong>用户这么说：</strong>「这表脏得很——站名中间有空格、金额带「元」、日期三种写法、还有重复行。洗干净，按站汇总一下。」</p>
+
+  <ol class="steps">
+    <li><strong>体检：</strong><code>read -Doc 表.xlsx -Profile</code>。先看 LOOK 段：杂空格、数字被写成文本、日期被写成文本、混合类型、错误值——它就差直接把该跑哪几条命令点出来了；再看每列的 numbers／dates／texts／blanks 和 topValues。</li>
+    <li><strong>留后路：</strong><code>snapshot -Doc 表.xlsx</code>，或者 <code>save -As 表-备份.xlsx</code>。清洗命令是真改真删的，这一条不能省。</li>
+    <li><strong>分列清：</strong><code>clean -Column 金额 -To number</code>、<code>clean -Column 日期 -To date -Year 2025</code>、<code>clean -Columns 站点 -NoSpaces</code>。一次一列，每步看返回的 <code>changed</code>／<code>notReadable</code>，认不出的先记下来问人。</li>
+    <li><strong>补空与去重：</strong><code>fillblanks -Column 水位 -With above</code>（或 mean／median）；<code>dedupe -Columns "站码,日期"</code>——注意它真删行，后面的行号会变，所以放在清洗之后、汇总之前。</li>
+    <li><strong>出结果：</strong><code>pivot -Doc 表.xlsx -Range A1:F2000 -Rows 站点 -Columns 月份 -Agg "流量:sum"</code>。透视表结果会直接随返回值回前 40 行，不用再 read 一遍；行数更多就自己 <code>read</code> 一下新表。</li>
+    <li><strong>收尾：</strong><code>freeze -Cell A2</code> 冻表头、<code>table</code> 做成带箭头的表、<code>render</code> 抽查一眼、<code>save</code>。</li>
+  </ol>
+
+  <div class="callout warn">
+    <p><strong>分组失败的常见原因：</strong>日期列如果被存成文本，<code>pivot -Group "日期:month"</code> 会报「选定区域不能分组」并返回 <code>groupMode: "failed"</code>——这是 WPS 的行为，不是命令坏了。按返回里给出的辅助列配方降级即可：<code>=YEAR(日期)</code> 取年、<code>=TEXT(日期,"yyyy-mm")</code> 取月、<code>="Q"&amp;ROUNDUP(MONTH(日期)/3,0)</code> 取季；辅助列建完不能删，透视表还靠它。</p>
+  </div>
+
+  <h4><span class="pill">场景 3</span> 批量改稿前的安全姿势</h4>
+
+  <p class="lead"><strong>用户这么说：</strong>「把「水利局」统一改成「水利水电勘测设计院」，单位列的 <code>m3/s</code> 都换成 <code>m³/s</code>——这表是正式成果，别改错。」</p>
+
+  <ol class="steps">
+    <li><strong>快照：</strong><code>snapshot -Doc 表.xlsx</code>（大表加 <code>-Sheet 数据</code> 只存需要的那几张）。返回值里的 <code>path</code> 记下来，后面 <code>diff</code> 和 <code>restore</code> 都认它。</li>
+    <li><strong>先空跑：</strong><code>replace -Doc 表.xlsx -Column 单位 -Find "水利局" -Replace "水利水电勘测设计院" -Whole -DryRun</code>。DryRun 用的判据和真实执行完全一样，只是不写盘——先看命中几格、有没有碰到不该碰的列。</li>
+    <li><strong>执行：</strong>去掉 <code>-DryRun</code> 重跑。替换走内存块替换，公式格永不写、数字和日期格不会把文本硬塞进去，返回里会告诉你跳过了多少格。</li>
+    <li><strong>对账：</strong><code>diff -Doc 表.xlsx -Since last</code>。它把「你手动改的」和「AI 改的」都列出来，正好核对有没有夹带意外改动。</li>
+    <li><strong>留或撤：</strong>满意就 <code>save</code>；不满意 <code>restore -Doc 表.xlsx -Since last</code> 整批撤回，或 <code>restore -Doc 表.xlsx -Cells "数据!C2,数据!E2"</code> 只撤点名那几格——其它格（包括用户自己改的）不动。</li>
+  </ol>
+
+  <div class="callout warn">
+    <p><strong>最要紧的一条：</strong><code>Ctrl</code> + <code>Z</code> 撤不回 AI 的改动。表格侧的写入是外部 COM 调用，不进 WPS 的撤销栈，而且会把用户自己的撤销记录一并清掉。所以「改前 <code>snapshot</code>、改后 <code>diff</code>」不是可选动作，是这套流程唯一的后路。</p>
+  </div>
+
+  <h3 id="excel-limits">限制与注意</h3>
+
+  <p class="lead">下面这些是 WPS 表格本身的行为，不是命令的缺陷。知道它们，能少走很多弯路。</p>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>情况</th><th>说明与应对</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>改动是<strong>直写</strong>，没有修订层</td>
+          <td>Word 能逐条接受/拒绝修订，表格不行——写进去就是最终值。保障只有三件套：锚点校验、逐格 before→after、快照回滚。改重要的表，先 <code>snapshot</code>；改完 <code>diff</code> 再 <code>save</code>。</td>
+        </tr>
+        <tr>
+          <td><kbd>Ctrl</kbd> + <kbd>Z</kbd> 撤不回</td>
+          <td>外部 COM 修改不进撤销栈，还会清掉用户自己的撤销历史。别让用户指望「按一下 Ctrl+Z 就好」——要撤回只能用 <code>restore</code>。</td>
+        </tr>
+        <tr>
+          <td>只读或占用时报 <code>READONLY</code></td>
+          <td>文件被别的程序打开、或以只读方式打开、或被压缩/加密工具锁着。正确做法是让用户关掉占用程序（或另存一份），不要反复重试强写。</td>
+        </tr>
+        <tr>
+          <td>大表别逐格读写</td>
+          <td>连续数据拼 <code>values</code> 块一次写；整列公式用 <code>fill</code>（首格 + 原生 FillDown，2000 行约 2 秒）；快照用 <code>-Sheet</code> 限定范围；读大表用自动概况或 <code>-Range</code>。逐格写几千次既慢又会触发整簿重算。</td>
+        </tr>
+        <tr>
+          <td>散点／关系曲线共用第 1 列 X</td>
+          <td>所有系列都拿第 1 列当横轴，第 2..N 列各一条系列。两族曲线 X 量级差很多时（比如水位 18 和流量 4000），分成两张图，不要硬塞进一张——会压扁一条曲线，还多出假点。</td>
+        </tr>
+        <tr>
+          <td>替换必须走内存块替换</td>
+          <td>WPS 的 <code>Range.Replace</code> 会把替换结果再匹配一遍（<code>P</code> 变 <code>P--</code>），所以命令内部改成「整块读出来 → 逐格替换 → 只写变化的格」，并跳过公式、数字、日期格。<code>-Find</code> 和 <code>-Replace</code> 有包含关系时（查找是替换串的子串），一次调用仍只插一遍，性质如此。</td>
+        </tr>
+        <tr>
+          <td>一份文档只能一条通道</td>
+          <td>别在 WPS 已经打开这份文件时，又用 openpyxl／pandas 去改同一个文件——两边各持一份内存，谁后保存谁覆盖，用户眼前的版本会被悄悄换掉。要离线批处理就先关掉文档；要实时协作就全程走这套命令。</td>
+        </tr>
+        <tr>
+          <td>一个实例只开一个工作簿</td>
+          <td>WPS 12 里同一实例打开第二个工作簿会挂住（打开不返回、留幽灵簿，后续全 <code>DOC_CLOSED</code>）。多份工作簿就串行处理：做完一份 <code>save</code> + <code>close</code>，再开下一份。</td>
+        </tr>
+        <tr>
+          <td>表（ListObject）里不能筛选</td>
+          <td>对「表」区域做 AutoFilter 会被拒绝访问。顺序是：先筛选看/取数据，再建表；已经建了表就先删表再筛。排序、删除行、填充不受影响。</td>
+        </tr>
+        <tr>
+          <td>图表数据必须同表</td>
+          <td>跨表引用在 WPS 上不可靠。需要的汇总数据放同表右侧一块辅助区（比如 H1:I40），<code>chart -Range</code> 指过去，视觉上可以把它藏在屏幕外或调成小字号。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout note">
+    <p><strong>读到的是概况而不是全部数据？</strong>超过 60 行或 15 列时 <code>read</code> 会自动只回列概况（列字母、表头、数字/日期/文本/空格计数、前几个高频值），这是为了别把几十兆的返回值灌给你。要某一块的完整内容，用 <code>-Range "Sheet1!A1:F40"</code> 精确圈。</p>
+  </div>
+
+  <h3 id="excel-troubleshoot">排障 5 条</h3>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>症状 / 错误码</th><th>多半是什么</th><th>怎么办</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>NO_APP</code></td>
+          <td>这台机器没装 WPS，或者 WPS 表格的 COM 模块没注册</td>
+          <td>手动打开一次 WPS 表格让它完成初始化，再重试；<code>doctor</code> 里 <code>installed: false</code> 就是真没有，改用离线方案。</td>
+        </tr>
+        <tr>
+          <td><code>NOT_OPEN</code> / <code>DOC_CLOSED</code></td>
+          <td>路径和实际打开的不是同一份（另存后会换身份）；或协作期间文档被关掉了（多半是用户手动关的，未保存的改动已经丢了）</td>
+          <td><code>status</code> 里原样复制 <code>path</code> 再用 <code>open</code> 接管，别自己拼路径。遇到 <code>DOC_CLOSED</code> 先向用户确认发生了什么，再显式重新 <code>open</code>，不要静默复活。</td>
+        </tr>
+        <tr>
+          <td><code>READONLY</code> / <code>BUSY</code> / <code>TIMEOUT</code></td>
+          <td><code>READONLY</code>：被占用或只读打开；<code>BUSY</code>：用户正在单元格里输入、或有对话框挡着（v1.32 起会以 150 ms 间隔重试最多 6 秒再报）</td>
+          <td>只读就让用户关占用程序或另存；忙就等用户停手再发。真卡住用 <code>-TimeoutSec</code> 收窄等待，别连发。</td>
+        </tr>
+        <tr>
+          <td><code>ANCHOR_MISSING</code> / <code>rolled back</code></td>
+          <td>锚点格当前显示的值和 <code>expect</code> 不符（用户刚改过、或你定位错了表/行）；<code>rolled back</code> 是批到一半 COM 失败，已逐格还原</td>
+          <td>重新 <code>read</code> 核对真实行位与内容，改好 <code>expect</code> 再发；<code>rolled back</code> 就重试或把大批拆小。这两条都说明<b>没有留下改一半的表</b>。</td>
+        </tr>
+        <tr>
+          <td><code>render</code> 失败 / 出图不对 / 操作很慢</td>
+          <td>剪贴板被别的程序占着；要拍的图表不在指定区域内（相交才会入图）；<code>-Width</code> 太小或太大；一次读/写太多格</td>
+          <td>重试一次；有图表的表用 <code>-IncludeCharts</code> 让它自动扩到覆盖全表图表；屏上预览用 1100–1600 的宽度，A4 横向 1:1 出图按 842×595 pt；慢就改块写 + <code>fill</code> + <code>-Range</code> 精确圈，别整屏截图。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <p><strong>保存完文件变「密文」不是坏了：</strong>本机有透明加密时，<code>save</code> 出来的 xlsx 可能立刻带密文头（文件开头是 <code>17 DA 5F A0 16 33 CD 9A</code>），zip 工具打不开、脚本读报损坏，但 WPS 自己读写完全正常。交付或给脚本用之前，按 <a href="reference/encryption.md">reference/encryption.md</a> 解密，别当成文件损坏去反复重存。</p>
+  </div>
+
+  <h3 id="excel-finish">收尾</h3>
+
+  <p class="lead">一段协作的结束动作很短，但顺序别乱。</p>
+
+  <ol class="steps">
+    <li><strong>先告知：</strong>长任务中途用 <code>hint -Text "正在写第 2 张表…"</code> 让用户在表格状态栏看到进度；全部做完可以 <code>finish -Note "改完了，3 处变化已 diff"</code>，托盘弹个气泡加提示音，它不会碰工作簿内容。</li>
+    <li><strong>保存：</strong><code>save</code> 存回原文件；要给用户一份副本就 <code>save -As 交付版.xlsx</code>；要 PDF 直接在 <code>-As</code> 里写 <code>.pdf</code>，是整簿导出。</li>
+    <li><strong>关闭：</strong><code>close -Doc 表.xlsx</code>（需要顺带保存就加 <code>-Save</code>）。它是最后一份工作簿时，实例会一起退出，返回值里有剩下的 <code>processes</code>／<code>documentsLeft</code>，拿这个数字汇报比「应该关了吧」可靠。</li>
+    <li><strong>清残留：</strong><code>status</code> 复核进程数。中途出过异常、<code>et.exe</code> 变多了，就只清那些没有窗口的自动化实例并汇报数量——<strong>不要按映像名批量杀 wps.exe</strong>，那会连用户自己开着的文档一起关掉。</li>
+  </ol>
+
+  <div class="callout note">
+    <p><strong>接管标记会自己消失：</strong><code>open</code> 时窗口标题会打上「〔AI接管中〕」，让用户知道哪份文档正被改；安静 120 秒、或 <code>close</code>／<code>finish</code> 之后会自动还原。用户中途自己关掉文档，托盘图标大约 8 秒后也会自己消失——不需要人手动清。</p>
+  </div>
+
+  <p class="lead">再往深走，可以看仓库里的 <a href="SKILL.md">SKILL.md</a> Excel 章（每条命令的完整参数与返回字段）和 <a href="reference/excel-quirks.md">reference/excel-quirks.md</a>（WPS 与微软 Excel 的行为差异清单）。日常使用，把这一章的三张表记住就够了：能做什么、遇到具体活儿敲哪条、报错了先看哪个码。</p>
+</section>

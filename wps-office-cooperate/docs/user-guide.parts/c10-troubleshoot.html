@@ -1,0 +1,90 @@
+<section class="chapter" id="troubleshoot">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Troubleshooting</div>
+    <h2>排障手册</h2>
+    <p class="chapter-sub">先分类：所有命令都不行、某条命令不行、还是某个界面现象不对。三类问题的查法完全不同。</p>
+  </header>
+
+  <h3 id="ts-first">第一分钟：只做三件事</h3>
+  <ol class="steps">
+    <li><b>看装机与连接</b><p><code>Woc word doctor</code>：<code>apps.wps.installed</code>、<code>version</code>、<code>app.path</code>、<code>running</code>。这一步排除「没装/装错/COM 没注册」。</p></li>
+    <li><b>看常驻 helper</b><p><code>Woc word serve -Action status</code>：<code>running</code> 为 false 就再 <code>open</code> 一次预热；<code>pipe</code> 指向的管道不通说明 helper 卡住了，<code>serve -Action stop</code> 后重来。</p></li>
+    <li><b>读 <code>error.code</code>，不要只读 message</b><p>错误码决定处置方式：<code>ANCHOR_MISSING</code> 是内容问题，<code>BUSY</code> 是时机问题，<code>BAD_ARGS</code> 是命令打错。按码查下面的字典。</p></li>
+  </ol>
+
+  <h3 id="ts-codes">错误码字典</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>错误码</th><th>人话</th><th>怎么办</th></tr></thead>
+      <tbody>
+        <tr><td><code>NO_APP</code></td><td>找不到 WPS 的 COM 服务</td><td>先手动打开一次对应 WPS 程序；仍失败说明这台机器没装 WPS 或 COM 未注册</td></tr>
+        <tr><td><code>NO_WINDOW</code></td><td>进程在，但没有可接的窗口</td><td>让用户把 WPS 窗口恢复到前台；<code>status</code> 里 <code>visible:false</code> 时下一条命令会自动尝试自愈</td></tr>
+        <tr><td><code>COM_ERROR</code></td><td>COM 调用失败</td><td><code>0x800706BA</code>（RPC 服务器不可用）= daemon 活着时 WPS 被杀 → 三端各跑 <code>serve -Action stop</code> 重连；其它消息看是否弹了对话框</td></tr>
+        <tr><td><code>NOT_OPEN</code></td><td><code>-Doc</code> 指向的文档没开着</td><td>先 <code>status</code>，把 <code>path</code> 原样复制；或先 <code>open</code></td></tr>
+        <tr><td><code>DOC_CLOSED</code></td><td>Excel / PPT 的文档被关了（这两端不像 Word 会自动重开）</td><td>显式 <code>open</code> 一次再继续</td></tr>
+        <tr><td><code>READONLY</code></td><td>文档只读或被别处占用</td><td>告诉用户「这份现在是只读」；不要另存/改属性/杀进程绕过</td></tr>
+        <tr><td><code>IN_USE</code> / <code>EXISTS</code></td><td>目标被占用 / 同名文件已存在</td><td>换名字或先确认是否覆盖；<code>EXISTS</code> 多出现在另存/导出</td></tr>
+        <tr><td><code>ANCHOR_MISSING</code></td><td>锚点对不上：段落不存在，或 <code>expect</code>/<code>find</code> 与原文不符</td><td>整批一条都没改。先 <code>search</code>/<code>read</code> 核对段号与原文；并发时先怀疑「人刚改了这段」</td></tr>
+        <tr><td><code>ANCHOR_MISMATCH</code></td><td>锚点匹配到但不是那一条（脚注的 <code>-Expect</code> 不符）</td><td><code>footnote -Action list</code> 重取 <code>i</code> 再改，别硬重试</td></tr>
+        <tr><td><code>COMMENT_FAILED</code></td><td>批注没落上</td><td>确认锚文在当前段仍存在；换段内唯一短语作锚</td></tr>
+        <tr><td><code>ROLLBACK_INCOMPLETE</code></td><td>中途失败且没能完全回滚</td><td>立刻 <code>close</code> 不保存并重开，用 <code>diff</code> 对账；报告给维护者</td></tr>
+        <tr><td><code>MATH_UNSUPPORTED</code></td><td>LaTeX 超出支持的子集（会点名命令）</td><td>换写法：矩阵不写列格式、分段函数用 <code>cases</code>、避免 <code>\substack</code>/<code>\boxed</code> 等</td></tr>
+        <tr><td><code>MATH_FAILED</code></td><td>XML 插进去了但没构成公式</td><td>已自动回滚。换段落下手，或先插空段再写公式；仍失败就退回 Unicode 文本</td></tr>
+        <tr><td><code>KEEPTOGETHER_FAILED</code></td><td>某些行的「段中不分页」没被 WPS 接受</td><td>看 <code>readBackFailures</code> 行号；调段前文字让表格整块落下，别重跑同一条命令</td></tr>
+        <tr><td><code>BUSY</code></td><td>已经等过约 6 秒仍被占用</td><td>用户正在打字或对话框挡着；等人停手再发，不要连发</td></tr>
+        <tr><td><code>TIMEOUT</code></td><td>超过 <code>-TimeoutSec</code>（默认 180 s）</td><td>大概率 WPS 弹了对话框在等你点击；处理完再重试</td></tr>
+        <tr><td><code>BAD_ARGS</code> / <code>USAGE</code></td><td>命令名或参数打错</td><td>看 message 里点名的参数；<code>-NoSplitWords:$false</code> 这类写法绑不上 switch，改用反向开关</td></tr>
+        <tr><td><code>UNSUPPORTED</code></td><td>该组合在当前 WPS 版本下做不到</td><td>按 message 的建议换路线（例如页码清不掉「本节重新编号」时改 XML 或人工处理）</td></tr>
+        <tr><td><code>INJECTED_FAILURE</code></td><td>测试注入的故障</td><td>只出现在回归测试里，可忽略</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ts-symptoms">现象速查</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>现象</th><th>最可能的原因</th><th>处置</th></tr></thead>
+      <tbody>
+        <tr><td>每条命令都慢 5–8 秒</td><td>常驻 helper 没起来，或调用方式没带 <code>-Mta</code></td><td><code>serve -Action status</code> 看 <code>running</code>；再 <code>open</code> 预热。注意剩余约 2 秒是调用方 PowerShell 启动，压不掉</td></tr>
+        <tr><td>关闭文档要等十几秒，还冒空白窗口</td><td>v1.38 之前的旧版 helper 空闲时仍持有 COM</td><td>升级到 v1.38+；仍出现则视为 WPS 窗口状态问题，见下一条</td></tr>
+        <tr><td>窗口被藏起来 / 文档明明开着却说没有</td><td>WPS 窗口 <code>visible:false</code>，或只剩一个僵尸窗口</td><td><code>status</code> 看 <code>app.visible</code>：<code>false</code> 下一条命令会自愈；<code>workbooks:[]</code> 但窗口显示文件名 = 僵尸窗口，结束该实例后重开</td></tr>
+        <tr><td>「〔AI接管中〕」一直不消失</td><td>租约到期会自动还原（默认 120 s）；若还挂着，说明 helper 仍活着在续租</td><td><code>hint -Clear</code>、<code>finish</code> 或 <code>close</code>；确认没有后台命令在跑</td></tr>
+        <tr><td>中文乱码</td><td>控制台代码页不是 UTF-8</td><td><code>[Console]::OutputEncoding=[Text.Encoding]::UTF8</code>；或把 JSON 落成 UTF-8 文件再读</td></tr>
+        <tr><td><code>wps.exe</code> 越开越多</td><td>中途异常没 <code>close</code>，或别处 <code>New-Object</code> 开了新实例</td><td><code>status</code> 看实例数，只结束无窗口的 <code>/Automation</code> 实例；WPS 退出后自拉的 1–2 个隐藏进程约 1 分钟自灭，不用管</td></tr>
+        <tr><td>结果里出现 <code>reopened</code></td><td>文档刚被用户关掉，本命令从磁盘静默重开</td><td>若同时 <code>unsavedAtClose:true</code>，先 <code>diff</code> 对账再继续</td></tr>
+        <tr><td>每次 <code>open</code> 都 <code>multiInstanceWarning</code></td><td>同一文档开在两个 WPS 实例里</td><td>请用户关掉另一份；本 skill 只能接第一个注册实例</td></tr>
+        <tr><td>疑惑「doctor 说是 Word 16，可行为像 WPS」</td><td>用户级注册表把 <code>Word.Application</code> 的 CLSID 覆盖到 <code>wps.exe</code></td><td>这不是故障。判据只看 <code>app.path</code> + <code>app.build</code>；两家都自称 Microsoft Word</td></tr>
+        <tr><td>列宽读出来是 <code>9999999</code></td><td>WPS 对 autofit 列返回 <code>wdUndefined</code></td><td>别用 <code>Column.Width</code>；用 <code>table -Action plan</code> 的 <code>gridCols</code></td></tr>
+        <tr><td>渲染图一片白 / 打不开</td><td>WPS 在弹窗、进程无响应，或输出目录被清理</td><td>处理弹窗后重渲染；把 <code>-Out</code> 换到工作区目录</td></tr>
+        <tr><td><code>check</code> / <code>audit</code> 报了一堆不像问题的</td><td>规则对这类文档过严，或有未处理修订</td><td>用 <code>-Config</code> 白名单/忽略规则；先看 <code>severity</code>，blocker 优先</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ts-logs">抓证据：四个排查开关</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>开关</th><th>作用</th><th>什么时候用</th></tr></thead>
+      <tbody>
+        <tr><td><code>WOC_TRACE=1</code>（或 <code>trace-on.txt</code>）</td><td>把窗口标记/还原/自愈过程写入 <code>%LOCALAPPDATA%\wps-office-cooperate\trace-&lt;app&gt;.log</code></td><td>怀疑「标记没消失 / 窗口被动了」</td></tr>
+        <tr><td><code>WOC_HINT_OFF=1</code>（或 <code>hint-off.txt</code>）</td><td>三端完全不碰 WPS 窗口 UI</td><td>A/B 判断「慢/异常是否与接管标记有关」</td></tr>
+        <tr><td><code>WOC_NO_DAEMON=1</code></td><td>退回一次性模式，不起常驻 helper</td><td>排除「常驻进程持有 COM」类问题</td></tr>
+        <tr><td><code>WOC_NO_PARAMCHECK=1</code></td><td>跳过包装层的参数预校验</td><td>高级排查：怀疑预校验误判了合法参数</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="ts-report">还解决不了，这样提问题</h3>
+  <p>带上这五样，维护者基本能直接定位，不必来回问：</p>
+  <ul>
+    <li><code>doctor</code> 的完整 JSON（脱敏路径）、WPS 版本号；</li>
+    <li>出错命令的**原样**命令行与完整 JSON 错误（含 <code>code</code>、<code>detail</code>）；</li>
+    <li>是「第一次就失败」还是「之前成功过、这次突然失败」；</li>
+    <li>复现所需的最小文档特征（页数、是否有表格/修订/密文）；</li>
+    <li>开了 <code>WOC_TRACE=1</code> 时的 <code>trace-&lt;app&gt;.log</code> 相关片段。</li>
+  </ul>
+
+  <div class="callout note">
+    <p><b>更多细节在仓库里：</b><code>reference/word-quirks.md</code>、<code>excel-quirks.md</code>、<code>ppt-quirks.md</code> 记录各端实测坑；<code>reference/changelog.md</code> 是唯一版本史，查「某个行为是哪版改的」看它；<code>reference/encryption.md</code> 专讲密文。</p>
+  </div>
+</section>

@@ -1,0 +1,116 @@
+<section class="chapter" id="howitworks">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Under the Hood</div>
+    <h2>它怎么工作</h2>
+    <p class="chapter-sub">三层结构、一条租约、一份 JSON 契约。看懂这几件事，排障会快一半。</p>
+  </header>
+
+  <p class="lead">
+    它不是插件，也不是后台服务，而是<b>三层很薄的东西</b>：一组 PowerShell 包装脚本、一个按需编译并常驻的 C# helper、
+    以及你眼前的 WPS 进程。所有读写都通过 COM 直接作用在文档对象上——所以改动能当场出现在你的窗口里。
+  </p>
+
+  <h3>三层结构</h3>
+  <div class="cards cols-3">
+    <div class="card">
+      <div class="card-ico">1</div>
+      <h4>包装层</h4>
+      <p><code>scripts\woc.ps1</code> 与 <code>word.ps1</code> / <code>excel.ps1</code> / <code>ppt.ps1</code>。负责参数校验、统一加 <code>-Mta</code>、把 PowerShell 的参数绑定错误补成 <code>BAD_ARGS</code> JSON，并在 helper 不在时把它拉起来。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">2</div>
+      <h4>常驻 helper</h4>
+      <p><code>WpsHelper</code> / <code>EtHelper</code> / <code>WppHelper</code>。首次调用编译（约 1 秒）后常驻，通过命名管道收命令，持有 COM 连接；快照、锚点校验、接管租约都在这一层。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">3</div>
+      <h4>WPS 进程</h4>
+      <p>你开着的 Writer / 表格 / 演示。改动直接作用于活动文档对象：窗口里的内容、修订痕迹、批注气泡都是真实存在的，不是渲染出来的图片。</p>
+    </div>
+  </div>
+
+  <h3 id="hw-mta">为什么「每条命令 2 秒」是个陷阱</h3>
+  <p>
+    本机实测：STA 公寓初始化要 <b>约 2.2 秒</b>，MTA 只要 <b>0.13 秒</b>。包装器本身不碰 COM，所以统一用 <code>-Mta</code> 启动；
+    真正需要 STA 的是 helper 自己（它是 <code>[STAThread]</code>）。如果绕开 <code>woc.ps1</code> 直接调 <code>*.ps1</code> 却忘了 <code>-Mta</code>，
+    每条命令都白付两秒——功能没错，只是慢。
+  </p>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>调用方式</th><th>-Mta</th><th>建议</th></tr></thead>
+      <tbody>
+        <tr><td><code>scripts\woc.ps1 &lt;app&gt; &lt;命令&gt;</code></td><td>自动加</td><td><span class="pill ok">首选</span> 不经过 cmd.exe，公式里的 <code>=</code>、<code>^</code>、<code>&amp;</code> 原样到达</td></tr>
+        <tr><td><code>scripts\word.ps1</code> 等直接调</td><td>需自己加</td><td>可用，但记得 <code>powershell -Mta -NoProfile -ExecutionPolicy Bypass -File ...</code></td></tr>
+        <tr><td><code>scripts\woc.cmd</code></td><td>自动加</td><td>只在 cmd.exe 里、参数简单时用：cmd 会吃掉 <code>=</code> 开头的参数并把 <code>^</code> 当转义符</td></tr>
+        <tr><td><code>scripts\office.ps1</code></td><td>转发</td><td>遗留别名，能用但不再推荐</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="hw-hint">接管标记是「租约」，不是烙印</h3>
+  <p>
+    AI 接手哪份文档，你应当一眼看见。所以打开文档时标题/标签会变成「〔AI接管中〕 文件名」，
+    还能用 <code>hint</code> 弹一句人话、在托盘挂一个 AI 图标。但标记不是永久的：
+    常驻 helper 每收一条命令就续租，<b>静默超过 120 秒</b>（<code>WOC_HINT_LEASE_MS</code> 可调）就把所有标记还原，然后自己退出。
+    你退出 AI 会话后不会被一个「AI 接管中」的标签晾在那儿。
+  </p>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>你会看到</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td>标题出现「〔AI接管中〕」</td><td>本轮协作中，改动会落在这份文档上；<code>status</code> 里 <code>hinted:true</code></td></tr>
+        <tr><td>托盘出现橙色 AI 图标</td><td>加了 <code>-Tray</code>：悬停看当前步骤，右键可结束协作并还原。新图标默认在「^」溢出区，拖出来才会常显</td></tr>
+        <tr><td>静默两分钟后标记自己消失</td><td>租约到期自动还原，不是崩溃；AI 再发命令会自动补标</td></tr>
+        <tr><td>标记彻底不再出现</td><td>你显式收尾了（<code>finish</code> / <code>close</code> / <code>hint -Clear</code>），接管意图已清</td></tr>
+        <tr><td>窗口标题完全没被碰过</td><td>开了 <code>WOC_HINT_OFF=1</code>：三端不再做任何自动 UI 写入（读写文档照常）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout tip">
+    <p><b>两个自查开关（v1.37）：</b>设 <code>WOC_HINT_OFF=1</code>（或在 <code>%LOCALAPPDATA%\wps-office-cooperate\</code> 建空文件 <code>hint-off.txt</code>）可做「标记是否有影响」的 A/B；
+    设 <code>WOC_TRACE=1</code>（或 <code>trace-on.txt</code>）会把每次窗口还原/自愈记到 <code>trace-&lt;app&gt;.log</code>。细节见第 10 章。</p>
+  </div>
+
+  <h3 id="hw-json">输出契约与退出码</h3>
+  <p>所有命令的 stdout 只有一段 JSON，方便脚本解析：</p>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>你看到的</th><th>退出码</th><th>含义与处理</th></tr></thead>
+      <tbody>
+        <tr><td><code>{"ok":true,"result":{...}}</code></td><td>0</td><td>成功。结果字段因命令而异</td></tr>
+        <tr><td><code>{"ok":false,"error":{"code":...,"message":...}}</code></td><td>2</td><td>业务失败：文档没开、只读、锚点找不到、渲染失败等，看 <code>code</code></td></tr>
+        <tr><td>检查类命令判定不通过</td><td>3</td><td><code>check</code> / <code>captions</code> 等门禁命令的「有问题」退出码，可直接接 CI</td></tr>
+        <tr><td>stdout 为空，stderr 一堆宿主文本</td><td>1</td><td>调用错误：命令名/参数名打错（含 <code>ParameterArgumentValidationError</code>、<code>Cannot validate argument</code>）。改命令或参数，别当文档问题查</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">走 <code>woc.ps1</code> 时，参数绑定失败还会额外补一段 <code>{"ok":false,"error":{"code":"BAD_ARGS",...}}</code>；直接调 <code>*.ps1</code> 或 <code>woc.cmd</code> 只有 stderr。</p>
+
+  <h3 id="hw-idle">v1.38：空闲时不攥着 COM</h3>
+  <p>
+    之前有个很烦的现象：文档被 AI 接管过之后，点关闭要等十几秒，还冒出一个空白 WPS 窗口。
+    真因是常驻 helper 一直持有 <code>Application</code> 的 COM 引用——WPS 退出时会等自动化客户端撒手。
+    v1.38 改成每条请求处理完就 <code>ReleaseComObject</code> + <code>GC</code>，下一条命令再重新 attach。
+    实测同一文件的关闭帧：不接管 <b>670 ms</b>、旧版接管 <b>≥25 s</b>、新版接管 <b>727 ms</b>。
+  </p>
+  <div class="callout note">
+    <p>所以你不需要为了「关得快」而刻意先 <code>serve -Action stop</code>。如果仍遇到空白窗口或关不掉，那是 WPS 自己的窗口状态问题，按第 10 章的「窗口空白 / 僵尸窗口」处理。</p>
+  </div>
+
+  <h3>helper 的生命周期</h3>
+  <ul>
+    <li><b>每条命令</b>：包装层先 ping 常驻 helper，命中就是毫秒级；没命中才启动（首次多约 1 秒编译）。</li>
+    <li><b>静默 120 秒</b>：先还原接管标记，再退出进程；下一条命令自动拉起来。</li>
+    <li><b><code>serve -Action stop</code></b>：正常释放 COM 后退出，也会先还原标记。</li>
+    <li><b><code>WOC_NO_DAEMON=1</code></b>：一次性模式，没有常驻进程跑租约定时器，只能靠 <code>finish</code> / <code>close</code> 显式收尾。</li>
+  </ul>
+
+  <h3>为什么「一份文档一条通道」是铁律</h3>
+  <p>
+    文档被 WPS 独占打开时，别的工具直接写盘会失败（实测 <code>PermissionError</code>）；就算写得进去，它们也是另外读一份文件、
+    产出一个副本——你眼前这份和副本从此分成两条线。所以协作期间，这份文档的一切处理都走本 skill，
+    不要同时用 <code>docx-paragraph-polish</code>、<code>openpyxl</code>、<code>python-pptx</code> 之类的离线工具改同一份。
+  </p>
+  <p>唯一例外：用户明确要「不动原件、出一份新稿」或「无人值守批量跑」。那时先 <code>save</code> → <code>close</code> 把文件交出去，再离线处理。</p>
+</section>

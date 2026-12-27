@@ -1,0 +1,179 @@
+<footer class="foot">
+  <div>
+    <div class="foot-brand">WPS Office 协作说明书</div>
+    <p>对应 <code>wps-office-cooperate</code> v1.38（2026-11-05）。命令、参数与行为以仓库 <code>SKILL.md</code> 与 <code>reference/</code> 下的文档为准；本手册是给人读的入口，不是规范文本。</p>
+  </div>
+  <nav class="foot-links" aria-label="相关文档">
+    <a href="#overview">01 这是什么</a>
+    <a href="#quickstart">02 5 分钟上手</a>
+    <a href="#multitask">07 多任务</a>
+    <a href="#safety">09 安全边界</a>
+    <a href="#troubleshoot">10 排障</a>
+    <a href="#appendix">11 附录</a>
+  </nav>
+</footer>
+
+  </main>
+</div>
+
+<dialog class="lb" id="lightbox" aria-label="图片预览">
+  <button id="lightboxClose" aria-label="关闭预览">✕</button>
+  <img alt="">
+</dialog>
+
+<button class="to-top" id="toTop" aria-label="回到顶部" title="回到顶部">↑</button>
+
+<style>
+/* 交互增强：复制按钮（其余样式在 head 中） */
+pre.code .copy-btn{
+  position:absolute; top:8px; right:8px; z-index:2;
+  font:600 10.5px/1 var(--sans); letter-spacing:.06em;
+  color:#9fb0c6; background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.16);
+  border-radius:6px; padding:5px 8px; cursor:pointer; opacity:0; transition:opacity .15s,color .15s,background .15s;
+}
+pre.code:hover .copy-btn, pre.code .copy-btn:focus-visible{opacity:1}
+pre.code .copy-btn:hover{color:#fff;background:rgba(255,255,255,.14)}
+pre.code .copy-btn.copied{color:#8ee0ab;border-color:rgba(142,224,171,.4)}
+@media print{pre.code .copy-btn{display:none}}
+</style>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------- 阅读进度 ---------- */
+  var bar = document.getElementById("progress");
+  var toTop = document.getElementById("toTop");
+  function onScroll() {
+    var h = document.documentElement;
+    var max = h.scrollHeight - h.clientHeight;
+    var p = max > 0 ? (h.scrollTop || document.body.scrollTop) / max : 0;
+    if (bar) bar.style.width = Math.min(100, Math.max(0, p * 100)) + "%";
+    if (toTop) toTop.classList.toggle("show", (h.scrollTop || document.body.scrollTop) > 900);
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+  if (toTop) toTop.addEventListener("click", function () {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  /* ---------- 目录高亮 ---------- */
+  var links = Array.prototype.slice.call(document.querySelectorAll(".toc a[href^='#']"));
+  var byId = {};
+  var sections = [];
+  links.forEach(function (a) {
+    var id = a.getAttribute("href").slice(1);
+    var el = document.getElementById(id);
+    if (el) { byId[id] = a; sections.push(el); }
+  });
+  function setActive(id) {
+    links.forEach(function (a) { a.classList.remove("active"); });
+    if (byId[id]) byId[id].classList.add("active");
+  }
+  if ("IntersectionObserver" in window && sections.length) {
+    var visible = {};
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        visible[e.target.id] = e.isIntersecting ? e.intersectionRatio : 0;
+      });
+      var best = null, bestRatio = 0;
+      Object.keys(visible).forEach(function (id) {
+        if (visible[id] > bestRatio) { bestRatio = visible[id]; best = id; }
+      });
+      if (best) setActive(best);
+    }, { rootMargin: "-40% 0px -45% 0px", threshold: [0, 0.05, 0.2, 0.5] });
+    sections.forEach(function (s) { io.observe(s); });
+  }
+
+  /* ---------- 移动端目录 ---------- */
+  var navToggle = document.getElementById("navToggle");
+  var sidebar = document.getElementById("sidebar");
+  function closeNav() {
+    if (!sidebar) return;
+    sidebar.classList.remove("open");
+    if (navToggle) navToggle.setAttribute("aria-expanded", "false");
+  }
+  if (navToggle && sidebar) {
+    navToggle.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var open = sidebar.classList.toggle("open");
+      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    sidebar.addEventListener("click", function (ev) {
+      if (ev.target.closest("a")) closeNav();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") closeNav();
+    });
+  }
+
+  /* ---------- 代码块复制 ---------- */
+  Array.prototype.forEach.call(document.querySelectorAll("pre.code"), function (pre) {
+    var code = pre.querySelector("code");
+    if (!code) return;
+    var btn = document.createElement("button");
+    btn.className = "copy-btn";
+    btn.type = "button";
+    btn.textContent = "复制";
+    btn.setAttribute("aria-label", "复制这段命令");
+    btn.addEventListener("click", function () {
+      var text = code.innerText;
+      function done(ok) {
+        btn.textContent = ok ? "已复制" : "复制失败";
+        btn.classList.toggle("copied", ok);
+        setTimeout(function () { btn.textContent = "复制"; btn.classList.remove("copied"); }, 1600);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { fallback(); });
+      } else { fallback(); }
+      function fallback() {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          done(ok);
+        } catch (e) { done(false); }
+      }
+    });
+    pre.appendChild(btn);
+  });
+
+  /* ---------- 图片放大 ---------- */
+  var lb = document.getElementById("lightbox");
+  var lbImg = lb ? lb.querySelector("img") : null;
+  var lbClose = document.getElementById("lightboxClose");
+  function openLb(src, alt) {
+    if (!lb || !lbImg) return;
+    lbImg.src = src;
+    lbImg.alt = alt || "";
+    if (typeof lb.showModal === "function") lb.showModal();
+    else lb.setAttribute("open", "");
+  }
+  function closeLb() {
+    if (!lb) return;
+    if (typeof lb.close === "function" && lb.open) lb.close();
+    else lb.removeAttribute("open");
+  }
+  Array.prototype.forEach.call(document.querySelectorAll(".shot img, .shot figcaption"), function (el) {
+    el.style.cursor = "zoom-in";
+    el.addEventListener("click", function () {
+      var img = el.tagName === "IMG" ? el : el.parentNode.querySelector("img");
+      if (img && img.getAttribute("src")) openLb(img.getAttribute("src"), img.getAttribute("alt"));
+    });
+  });
+  if (lbClose) lbClose.addEventListener("click", closeLb);
+  if (lb) lb.addEventListener("click", function (ev) {
+    if (ev.target === lb) closeLb();
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") closeLb();
+  });
+})();
+</script>
+</body>
+</html>

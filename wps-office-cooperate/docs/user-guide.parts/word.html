@@ -1,0 +1,276 @@
+<section class="chapter" id="word">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Word · WPS Writer</div>
+    <h2>Word：在 WPS 里实时改文档</h2>
+    <p class="chapter-sub">改写默认留成修订，你逐条接受或拒绝；排版、表格、公式、脚注都能直接落在你眼前的这份文档里。</p>
+  </header>
+
+  <p class="lead">
+    Word 章是这套 skill 里最「克制」的一端：<b>所有文字改动都走修订模式</b>（track changes），删字有删除线、增字有下划线，
+    你可以逐条接受或拒绝，也可以只挑一部分。格式类操作不进修订，所以它给你另一套反悔工具：快照、diff、渲染复核和撤销栈。
+  </p>
+
+  <div class="cards cols-3">
+    <div class="card w">
+      <div class="card-ico">✎</div>
+      <h4>修订式改写</h4>
+      <p><code>revise</code> 一次提交一批 <code>replace</code> / <code>set_text</code> / <code>insert_after</code> / <code>delete</code>，整批原子：有一条锚点不对就一条都不改。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">◉</div>
+      <h4>批注与校审</h4>
+      <p><code>audit</code> 跑机械检查（单位未上标、重复词、括号混用、标题跳级…），<code>comment -Items</code> 一次落一批批注。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">▤</div>
+      <h4>表格整备</h4>
+      <p><code>table -Action plan</code> 只读侦察，<code>normalize</code> 一键修边框、表头跨页、题名外提、题注空白——先诊断后动手。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">#</div>
+      <h4>题注体检</h4>
+      <p><code>captions</code> 一条命令出全稿题注清单：重号、跳号、格式混用、悬空引用。10521 段 / 32 表实测 6.4 秒。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">∑</div>
+      <h4>原生公式</h4>
+      <p><code>formula</code> 把 LaTeX 写成真 OMML 公式（不是图片），支持行内式、独立编号式，插完校验 <code>OMaths.Count</code>。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">ⁿ</div>
+      <h4>单位上标</h4>
+      <p><code>unit -Apply</code> 把掉下来的 <code>m3/s</code>、<code>km2</code> 修成 <code>m³/s</code>、<code>km²</code>；已正确的自动跳过，变量名只报不改。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">▦</div>
+      <h4>排版与版式</h4>
+      <p><code>font</code> / <code>style</code> / <code>format</code> / <code>page</code> 统一字体、样式、缩进、行距、页边距、页码。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">◎</div>
+      <h4>渲染核对</h4>
+      <p><code>render</code> 把页面渲成 PNG；<code>-Overview</code> 一张图看 6 页，先挑可疑页再放大，不必凭空想象版式。</p>
+    </div>
+    <div class="card w">
+      <div class="card-ico">↺</div>
+      <h4>快照与交接</h4>
+      <p><code>snapshot</code> / <code>diff</code> 对账改了哪些段，<code>handoff</code> 生成交接单，<code>undo</code> 撤自己刚写的批。</p>
+    </div>
+  </div>
+
+  <h3>命令速查</h3>
+  <p>下面所有命令都可以写成 <code>&lt;woc.ps1&gt; word &lt;命令&gt; -Doc &lt;完整路径&gt; …</code>。为了少打字，本文用这个包装函数：</p>
+<pre class="code"><code>$woc = "C:\Users\Administrator\.agents\skills\wps-office-cooperate\scripts\woc.ps1"
+function Woc { powershell -NoProfile -ExecutionPolicy Bypass -File $woc @args }
+
+Woc word status</code></pre>
+
+  <h3>打开与查看</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr><td><code>doctor</code></td><td>—</td><td>自检：WPS 版本、是否在跑、开着哪些文档、渲染可用性、进程数</td><td>第一次用先跑它</td></tr>
+        <tr><td><code>status</code></td><td>—</td><td>实例与文档清单（name / path / saved / readOnly / active / paragraphs）</td><td>每轮开工第一条</td></tr>
+        <tr><td><code>open</code></td><td><code>-Doc &lt;路径&gt; [-Show] [-ReadOnly] [-NoHint]</code></td><td>已开则复用，未开则打开；自动打「〔AI接管中〕」标记</td><td>返回 <code>multiInstanceWarning</code> 时先处理双开</td></tr>
+        <tr><td><code>read</code></td><td><code>-Doc &lt;路径&gt; [-From 1] [-Count 60] [-SkipTableCells] [-Only &lt;正则&gt;]</code></td><td>读段落（编号/样式/文本/表内标记/表号）+ 表格清单 + 页数/修订数/批注数</td><td>带过滤参数时 <code>-Count</code> 是「返回多少段」，<code>-Count 0</code> = 扫到底</td></tr>
+        <tr><td><code>search</code></td><td><code>-Text "词1|词2" [-Style 样式] [-Max 50]</code></td><td>全文找词，返回每词命中与段落号</td><td>定位用这个，别一页页翻 <code>read</code></td></tr>
+        <tr><td><code>selection</code></td><td><code>-Doc &lt;路径&gt;</code></td><td>读用户当前选中的文字/光标位置；表格里给表号行号，图片上给图号</td><td>用户说「就改我选中的」时用</td></tr>
+        <tr><td><code>view</code></td><td><code>-Para N</code> 或 <code>-Page N</code></td><td>把 WPS 窗口滚到那一段/那一页</td><td>只移动视图，不改内容</td></tr>
+        <tr><td><code>textdiag</code></td><td><code>-Doc &lt;路径&gt;</code></td><td>读侧性能体检：块模型是否失效、快路径为什么回退</td><td>「按说几秒却几十秒」时先跑它</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>修订、批注与反悔</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr><td><code>revise</code></td><td><code>-Items &lt;json 文件&gt;</code></td><td>修订模式批量改写（格式见下）</td><td>整批原子；返回 <code>applied</code>、<code>revisionsAdded</code>、每段 <code>textAfter</code></td></tr>
+        <tr><td><code>comment</code></td><td><code>-Action list</code> / <code>-Items &lt;json&gt;</code> / <code>-Delete -Index N</code></td><td>列批注、批量加批注、删批注</td><td>中文正文走 <code>-TextFile</code>，避开引号转义</td></tr>
+        <tr><td><code>revisions</code></td><td><code>-Action list|accept|reject [-Index N|-All]</code></td><td>列未处理修订，或按用户要求接受/拒绝</td><td>用户说「全部接受」才用 <code>-All</code></td></tr>
+        <tr><td><code>undo</code></td><td><code>-Count N</code>（默认 1，上限 20）</td><td>撤最近 N 步（排版批算一步）</td><td>只在自己刚写完且无 <code>changedOutside</code> 时用</td></tr>
+        <tr><td><code>snapshot</code></td><td><code>-Tag 名字 [-Out 路径]</code></td><td>存段落文本快照</td><td>默认存到 <code>%LOCALAPPDATA%</code>，不污染文档目录</td></tr>
+        <tr><td><code>diff</code></td><td><code>-Since last</code> 或快照路径</td><td>和快照比：哪些段被改、增删了</td><td>人改的和 Agent 改的都算</td></tr>
+        <tr><td><code>handoff</code></td><td><code>-Note "本轮做了什么"</code></td><td>在文档旁生成 <code>.handoff.md</code> 交接单</td><td>跨会话/跨人接力用</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4><code>revise</code> 的 items 格式</h4>
+<pre class="code"><code>{"items":[
+  {"para":12,"expect":"3.2 工程地质","op":"replace","find":"孔口高程","replace":"孔口地面高程"},
+  {"para":15,"expect":"根据地质勘察","op":"set_text","text":"根据地质勘察成果，坝址区基岩为……"},
+  {"para":20,"expect":"4.1 施工组织","op":"insert_after","text":"4.1.1 施工条件"},
+  {"para":31,"expect":"本阶段不再","op":"delete"}
+]}</code></pre>
+  <ul>
+    <li><code>op</code> 四种：<code>replace</code>（字符级，优先用）、<code>set_text</code>（整段删+插）、<code>insert_after</code>、<code>delete</code>。</li>
+    <li><code>expect</code> 必填：校验该段是否<b>以它开头</b>，不符就报 <code>ANCHOR_MISSING</code>，防止改错位置。</li>
+    <li>同段多处替换加 <code>"all":true</code>；批内自动按段号从大到小执行，编号不会互相串。</li>
+    <li>每条结果带 <code>textAfter</code>（改完后的开头 90 字），<b>立刻比对它</b>能第一时间发现替换错位。</li>
+  </ul>
+
+  <h3>格式与版式</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>font</code></td><td><code>-Name 仿宋</code></td><td>统一正文/页眉/页脚/文本框字体（中英文一起），可回读校验</td></tr>
+        <tr><td><code>format</code></td><td><code>[-Para N|-From N -To M|-Style 样式|-Match 正则]</code> + 格式项</td><td>对整篇/一段/区间/某样式/正则命中的段落套字符与段落格式</td></tr>
+        <tr><td><code>style</code></td><td><code>-Style "标题 1"</code> + 格式项</td><td>改样式本身，所有用它的段落一起变</td></tr>
+        <tr><td><code>page</code></td><td><code>[-Paper A4] [-Orientation landscape] [-Top/-Bottom/-Left/-Right cm] [-PageNumber center]</code></td><td>纸张、方向、页边距、页眉页脚、页码，逐节应用；不带参数=查询</td></tr>
+        <tr><td><code>fillgaps</code></td><td><code>[-DryRun] [-MinGapPt 0]</code></td><td>填掉图/表跳到下一页后上一页留下的空白，把后面的正文段提前</td></tr>
+        <tr><td><code>unit</code></td><td><code>[-Apply] [-Units "m3,km2"]</code></td><td>单位上标批量体检/修复；<code>-Apply</code> 才写</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">常用格式项：<code>-Font</code>、<code>-Size 12</code>、<code>-Bold</code>、<code>-Align center</code>、<code>-FirstLineIndent 2</code>、<code>-LineSpacing 1.5</code> / <code>"20pt"</code>、<code>-SpaceBefore 6pt</code>、<code>-IndentChars 2</code>、<code>-Super</code>/<code>-Sub</code>。默认不进修订；<code>-Track</code> 可让格式也进修订（整篇排版不要开）。</p>
+
+  <h3>表格、题注与编号</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>table</code>（建表）</td><td><code>-Para N -Data &lt;json&gt; [-Borders three-line|grid|thick] [-Widths "2,3,2"] [-HeaderRow]</code></td><td>插入表格，可带表头行与题注</td></tr>
+        <tr><td><code>table</code>（改表）</td><td><code>-Table n [-Borders] [-Autofit] [-RowHeight] [-KeepTogether] [-Font/-Size/-Align]</code></td><td>改指定表；省略 <code>-Table</code> = 全文档所有表</td></tr>
+        <tr><td><code>table -Action scan</code></td><td>—</td><td>逐表体检，每行带表起始段号 <code>para</code></td></tr>
+        <tr><td><code>table -Action header-repeat</code></td><td><code>[-Table n] [-Row 2]</code></td><td>让表头在跨页时重复</td></tr>
+        <tr><td><code>table -Action caption</code></td><td><code>[-Table n] [-Borders thick]</code></td><td>把做进第 1 行的题名提到框外并删该行</td></tr>
+        <tr><td><code>table -Action rows</code></td><td><code>-Table n [-Row 1]</code></td><td>删指定行（绕过 WPS 残缺的 Row 对象）</td></tr>
+        <tr><td><code>table -Action plan</code></td><td><code>[-Table n]</code></td><td><b>只读侦察</b>：题注位置/页码、边框、列宽、字号、风险项与重编号提议</td></tr>
+        <tr><td><code>table -Action normalize</code></td><td><code>[-DryRun] [-Table n] [-NoCaptions] [-Gap 2] [-Plan &lt;file&gt;] [-Verify]</code></td><td><b>一键整备</b>：只改 plan 判定未达标的表，逐表隔离、一个撤销单元、绝不隐式保存</td></tr>
+        <tr><td><code>captions</code></td><td><code>[-Label 表|图] [-Max 200]</code></td><td>全稿题注清单 + 编号体检（重号/跳号/格式/位置/悬空引用）</td></tr>
+        <tr><td><code>caption</code></td><td><code>-Para N -Label 表 -Title "…" [-Above]</code></td><td>插入域式题注（自动编号，增删后重排）</td></tr>
+        <tr><td><code>cell</code></td><td><code>-Table n -Row r -Col c -Text "…"</code></td><td>改单元格文字，可带格式项</td></tr>
+        <tr><td><code>insert</code></td><td><code>[-Para N] [-Where after] -Items &lt;json&gt; [-Track]</code></td><td>批量插入段落（默认不进修订）</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>公式、脚注、目录与引用</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>formula</code></td><td><code>-Para N -Expect "…" -Latex "…" [-Display] [-Number "3"]</code></td><td>LaTeX → WPS 原生公式；行内式插段末，<code>-Display</code> 独占一段居中</td></tr>
+        <tr><td><code>footnote</code></td><td><code>-Action insert|list|edit|delete [-Para N] [-Index N]</code></td><td>原生脚注增删改查；<code>edit/delete</code> 带 <code>-Expect</code> 防改错条</td></tr>
+        <tr><td><code>toc</code></td><td><code>[-Para N] [-Levels 3]</code></td><td>插入并刷新域式目录（依赖标题样式）</td></tr>
+        <tr><td><code>reference</code></td><td><code>-Action list -Items &lt;json&gt;</code> / <code>-Action cite -Para N -Numbers "1,2,5"</code></td><td>生成参考文献列表 / 插入上标引用</td></tr>
+        <tr><td><code>fields</code></td><td>—</td><td>刷新全部域（页码、目录、题注、引用）——交付前跑一次</td></tr>
+        <tr><td><code>picture</code></td><td><code>-Path &lt;图片&gt; -Para N [-Width "12cm"] [-Caption]</code> / <code>-Image n [-Width/-Height/-Crop*]</code></td><td>插图（可带图题）或调整已有图</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>校对、渲染与收尾</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>audit</code></td><td><code>[-Action 规则名] [-Max N]</code></td><td>机械检查：单位未上标、重复词、括号混用、连续空格、全角数字、标题跳级、图表缺题注…</td></tr>
+        <tr><td><code>render</code></td><td><code>-Page 1 [-To 4] -Out &lt;目录&gt; [-Width 1100]</code></td><td>页面渲成 PNG，看表格出框、图题位置、空段半空页</td></tr>
+        <tr><td><code>render -Overview</code></td><td><code>[-Page 1] [-To 18]</code></td><td>联系表总览：一张图 6 页、3 列，一次最多 18 页</td></tr>
+        <tr><td><code>save</code></td><td><code>[-As &lt;另存路径&gt;]</code></td><td>保存 / 另存</td></tr>
+        <tr><td><code>close</code></td><td><code>[-Save]</code></td><td>关闭本次这一份，并回报 <code>processes</code> 与 <code>documentsLeft</code></td></tr>
+        <tr><td><code>finish</code></td><td><code>[-Note "…"] [-Quiet]</code></td><td>任务完成信号（气泡 + 提示音），不碰文档内容</td></tr>
+        <tr><td><code>hint</code></td><td><code>-Doc &lt;路径&gt; [-Text "正在…"] [-Tray] [-Clear]</code></td><td>接管提示：标题、状态栏、气泡、托盘图标；<code>-Clear</code> 还原</td></tr>
+        <tr><td><code>batch</code></td><td><code>-Ops &lt;ops.json&gt;</code></td><td>一次进程启动跑完一整批命令（多任务写回用）</td></tr>
+        <tr><td><code>serve</code></td><td><code>-Action status|stop|reset</code></td><td>常驻 helper 控制；正常流程不用手动调</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">所有命令都支持 <code>-TimeoutSec &lt;秒&gt;</code>（默认 180）。超时返回 <code>TIMEOUT</code>，通常意味着 WPS 弹了对话框在等你。</p>
+
+  <h3>三个典型场景</h3>
+
+  <h4>场景一：逐段润色一份报告（修订模式）</h4>
+  <ol class="steps">
+    <li><b>先定位，不读全稿</b>
+      <p><code>Woc word search -Doc $doc -Text "工程地质|施工组织"</code> 拿到段落号与上下文；用户说「就改我选中的」时用 <code>selection</code>。</p></li>
+    <li><b>造 items 并提交</b>
+      <p>每段一条，优先 <code>replace</code>；中文长文本用文件传，避免命令行转义。<code>Woc word revise -Doc $doc -Items .\revise.json</code></p></li>
+    <li><b>立刻比对 <code>textAfter</code></b>
+      <p>确认替换没落错位置（例如「进行了了」这种重复），有问题马上 <code>undo</code> 重来。</p></li>
+    <li><b>渲染抽查，交给用户裁决</b>
+      <p><code>render -Page n</code> 看修订与批注气泡；用户接受/拒绝后，若同时有格式改动，再 <code>revisions -Action accept -All</code> 或按条处理。</p></li>
+  </ol>
+
+  <h4>场景二：表格整备 + 题注体检（一条命令级别的活）</h4>
+  <p>实测背景：29 页 / 14 张表的报告做「题注编号 + 表名外提 + 加边框」，旧做法 <b>127 次工具调用 / 88.6 分钟</b>，其中 90% 在等模型。现在：</p>
+<pre class="code"><code># 1. 只读侦察（结构、题注页码、边框、列宽、风险）
+Woc word table -Doc $doc -Action plan -Out .\plan.json
+
+# 2. 题注重号由人拍板后再喂回去（没有人确认就别自动改号）
+#    plan 里改 approved:true，然后：
+Woc word table -Doc $doc -Action normalize -Plan .\plan.json -DryRun
+
+# 3. 实跑（只改未达标的表，逐表隔离，一个撤销单元）
+Woc word table -Doc $doc -Action normalize -Plan .\plan.json
+
+# 4. 一张表级渲染复核 + 再跑 plan 比 before/after
+Woc word render -Doc $doc -Table 7 -Out .\out
+Woc word table -Doc $doc -Action plan</code></pre>
+  <p>整条链路约 <b>7 条命令 / 44 秒</b>。注意两条硬边界：<b>题名外提不承诺</b>——表前是分节符时报 <code>needsHuman</code>，不重试；<b>给缺 <code>w:tblBorders</code> 的表加边框</b>会触发 WPS 重推列宽，<code>normalize</code> 已内置快照/回读/漂移恢复。</p>
+
+  <h4>场景三：单位上标 + 排版 + 交付前核对</h4>
+<pre class="code"><code>Woc word unit   -Doc $doc                 # 先体检，看量级与跳过项
+Woc word unit   -Doc $doc -Apply          # 一键修，已正确的跳过
+Woc word font   -Doc $doc -Name 仿宋
+Woc word style  -Doc $doc -Style "正文" -Size 12 -LineSpacing 1.5 -FirstLineIndent 2
+Woc word fields -Doc $doc                 # 刷目录/题注/页码
+Woc word render -Doc $doc -Overview -Page 1 -To 18</code></pre>
+  <p>总览图挑出可疑页 → <code>render -Page n -Width 1100</code> 放大 → 用户认可后才 <code>save</code>。</p>
+
+  <h3>你会看到什么</h3>
+  <figure class="shot">
+    <img data-img="word-2" alt="WPS Writer 中六段修订与两条批注的界面截图">
+    <figcaption>修订以左侧竖线 + 右侧气泡呈现：删字有删除线、增字有下划线；批注单独成条，可回复或删除。</figcaption>
+  </figure>
+  <figure class="shot">
+    <img data-img="word-table" alt="WPS Writer 中三线表与题注的版式效果">
+    <figcaption>表格整备后的样子：三线边框、表头跨页重复、题注在框外并与表同页。</figcaption>
+  </figure>
+  <p class="small">另外还会看到：窗口标题前的「〔AI接管中〕」（纯窗口状态，不进修订）、<code>hint -Toast</code> 的托盘气泡、<code>hint -Tray</code> 的橙色 AI 托盘图标。</p>
+
+  <h3>限制与注意</h3>
+  <div class="callout warn">
+    <p><b>格式改动不进修订，<code>save</code> 会清空撤销栈。</b>排版、字体、表格边框这类操作没有「拒绝」按钮；唯一反悔手段是撤销栈，而保存后它就没了。所以：格式类改动必须在<b>用户看过或渲染复核通过后</b>才保存。</p>
+  </div>
+  <ul>
+    <li><b>表格也占段落号，而且每行末尾多算一段</b>：3×4 的表占 15 个段落号。表格附近的段号不要按行×列推算，用 <code>captions</code> / <code>table -Action scan</code> 返回的 <code>para</code>。</li>
+    <li><b>公式与脚注是原生对象，不是文字</b>：<code>revise</code> 的 <code>replace</code> 改不到公式内部，也改不到脚注正文；改公式要重插（或 <code>undo</code>），改脚注用 <code>footnote -Action edit</code>。</li>
+    <li><b>含脚注的段落不要整段 <code>set_text</code></b>：旧实现会把脚注一起删掉。改成段内 <code>replace</code>，且不要跨过引用标记。</li>
+    <li><b><code>readOnly: true</code> 就是不许改</b>：写命令会报 <code>READONLY</code>，不要另存、改属性或杀占用进程绕过，先问用户。</li>
+    <li><b>一份文档一条通道</b>：协作期间不要再用 <code>docx-paragraph-polish</code>、<code>design-report-format</code> 等离线工具改同一份——文件被 WPS 独占，写盘会失败，还会产出副本造成分叉。</li>
+    <li><b>用户中途关掉文档</b>：Word 的下一条命令会静默重开并返回 <code>reopened:true</code>；若带 <code>unsavedAtClose:true</code>，说明关闭前未保存，先 <code>diff</code> 对账再继续。</li>
+  </ul>
+
+  <h3>排障 6 条</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>现象 / 错误码</th><th>原因</th><th>怎么办</th></tr></thead>
+      <tbody>
+        <tr><td><code>NOT_OPEN</code></td><td><code>-Doc</code> 与实际路径不是同一份（另存过、短路径、大小写、相对路径）</td><td>先 <code>status</code>，把 <code>path</code> 原样复制过来</td></tr>
+        <tr><td><code>ANCHOR_MISSING</code></td><td>段号漂移，或 <code>expect</code>/<code>find</code> 与原文不符</td><td>整批一条都没改。先 <code>search</code>/<code>read</code> 核对编号与原文；并发时先怀疑「人刚改了这段」</td></tr>
+        <tr><td><code>BUSY</code> / <code>TIMEOUT</code></td><td>用户正在打字，或有对话框挡着</td><td><code>BUSY</code> 说明已经自动重试过 6 秒，等用户停手再发，别连发</td></tr>
+        <tr><td><code>COM_ERROR ... 0x800706BA</code></td><td>daemon 还活着时 WPS 被杀/崩溃，helper 握着死引用</td><td>三端各跑一次 <code>serve -Action stop</code>，下一条命令会重连；不要反复重试</td></tr>
+        <tr><td><code>reopened</code> / <code>unsavedAtClose</code></td><td>用户刚才把文档关了，本命令从磁盘静默重开</td><td>若有未保存标记，先 <code>diff</code> 快照对账，向用户确认丢了什么</td></tr>
+        <tr><td><code>multiInstanceWarning</code></td><td>同一文档可能开在另一个 WPS 实例里，本 skill 只能接第一个</td><td>请用户关掉另一份再继续，否则两份会互相覆盖</td></tr>
+        <tr><td><code>MATH_UNSUPPORTED</code> / <code>MATH_FAILED</code></td><td>LaTeX 超出子集，或 WPS 没把公式认成 OMML</td><td>换写法（矩阵不写列格式、分段函数用 <code>cases</code>）；<code>MATH_FAILED</code> 已自动回滚，换段落下手</td></tr>
+        <tr><td>每条命令要等 5–8 秒</td><td>常驻 helper 没起来，或用了没带 <code>-Mta</code> 的调用方式</td><td><code>serve -Action status</code> 看 <code>running</code>；再跑一次 <code>open</code> 预热；确认走 <code>woc.ps1</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>收尾</h3>
+  <p>
+    一轮协作结束用 <code>finish</code>（气泡 + 提示音，宣告完成），然后 <code>close -Doc &lt;路径&gt;</code> 关闭本次这一份。
+    <code>close</code> 会返回 <code>processes</code>（wps.exe 计数）与 <code>documentsLeft</code>，把这两个数告诉用户；
+    只清理自己起的无窗口 <code>/Automation</code> 实例，<b>绝不按映像名批量杀进程</b>。
+  </p>
+  <div class="callout note">
+    <p>保存后如果有单位透明加密，文件头会变成密文（<code>17DA5FA01633CD9A</code>），直接发给同事打不开。落盘后主动提醒一句，处理办法见 <a href="#safety">第 9 章</a> 与 <code>reference/encryption.md</code>。</p>
+  </div>
+</section>

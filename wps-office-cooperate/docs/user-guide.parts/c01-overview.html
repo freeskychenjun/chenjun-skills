@@ -1,0 +1,112 @@
+<section class="chapter" id="overview">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Overview</div>
+    <h2>这是什么</h2>
+    <p class="chapter-sub">一句话：让 AI 在你正开着的 WPS 文档里直接动手，而不是把文件复制出去改完再还给你。</p>
+  </header>
+
+  <p class="lead">
+    <code>wps-office-cooperate</code> 是一套「在 WPS 里协作」的技能（skill）。它把 AI 助手接到你正在编辑的
+    Word、Excel、PPT 窗口上：读内容、写改动、加批注、排版、出图，全部发生在<b>原文件、原窗口</b>里。
+    Word 的文字改动一律走<b>修订</b>，你能逐条接受或拒绝；Excel 与 PPT 是直写，但每一步都有锚点校验与快照兜底。
+  </p>
+
+  <div class="cards cols-3">
+    <div class="card w">
+      <div class="card-ico">W</div>
+      <h4>Word · Writer</h4>
+      <ul>
+        <li>修订模式逐段改写、批注</li>
+        <li>排版、表格整备、题注体检</li>
+        <li>LaTeX 原生公式、原生脚注</li>
+        <li>渲染成图核对版式</li>
+      </ul>
+    </div>
+    <div class="card x">
+      <div class="card-ico">X</div>
+      <h4>Excel · 表格</h4>
+      <ul>
+        <li>批量写值 / 公式，带锚点校验</li>
+        <li>清洗、排序、筛选、透视表</li>
+        <li>条件格式、冻结、原生图表</li>
+        <li>快照 + 一键回滚</li>
+      </ul>
+    </div>
+    <div class="card p">
+      <div class="card-ico">P</div>
+      <h4>PPT · 演示</h4>
+      <ul>
+        <li>8 档成品版式一键建页</li>
+        <li>形状级改字、全稿替换</li>
+        <li>套模板、拆册、合并</li>
+        <li>交付前自动门禁检查</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>一次协作长什么样</h3>
+  <ol class="steps">
+    <li>
+      <b>你说要改什么</b>
+      <p>例如「把调规报告第 3 章润色一下，用修订，先别保存」。文档名可以只说「当前这份」。</p>
+    </li>
+    <li>
+      <b>AI 先看清现场，再接管</b>
+      <p>它先查状态、报告完整路径与只读情况，然后打开文档并在标题/标签上打「〔AI接管中〕」标记——你能看见它接手了哪一份。</p>
+    </li>
+    <li>
+      <b>改动直接出现在你的窗口里</b>
+      <p>Word 里是修订痕迹与批注气泡；Excel 的单元格、PPT 的页面当场变化。不是下载一个副本让你自己比对。</p>
+    </li>
+    <li>
+      <b>你复核，再决定存不存</b>
+      <p>Word 逐条接受/拒绝修订；Excel / PPT 看 before-after、diff 或渲染图。AI 默认不替你保存，除非你让它存。</p>
+    </li>
+    <li>
+      <b>收尾，标记自动退场</b>
+      <p>结束时还原标题、汇报残留进程数。即使你们谁都没说「结束」，静默两分钟后标记也会自动消失。</p>
+    </li>
+  </ol>
+
+  <figure class="shot">
+    <img data-img="word-revise" alt="WPS Writer 中被 AI 修订过的报告，左侧有修订标记与批注">
+    <figcaption>Word 里的改写以修订形式落地：删字有删除线、增字有下划线，右侧可逐条接受或拒绝。</figcaption>
+  </figure>
+
+  <h3 id="ov-not">它不是什么</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>你可能以为</th><th>实际上</th></tr></thead>
+      <tbody>
+        <tr><td>文件转换 / 批量脚本工具</td><td>它是「协作」：面向你正开着的那一份文档，边看边改。纯离线批处理请用其它工具。</td></tr>
+        <tr><td>在后台另存一份改好给你</td><td>它连的是你眼前的 WPS 实例，改的就是这一份。副本分叉是它最想避免的事。</td></tr>
+        <tr><td>云端服务或插件市场</td><td>全部在本机跑：PowerShell 包装 + 一个常驻的 C# helper，通过 COM 操作 WPS。不上传你的文件。</td></tr>
+        <tr><td>只支持微软 Office</td><td>只走 WPS（Writer / 表格 / 演示）。没装微软 Office 的机器照常工作。</td></tr>
+        <tr><td>能撤销一切</td><td>Word 修订可用「拒绝」回退；Excel / PPT 是直写，Ctrl+Z 撤不回 AI 的改动，靠改前快照。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>为什么值得这样改</h3>
+  <div class="cards cols-3">
+    <div class="card">
+      <div class="card-ico">01</div>
+      <h4>没有副本分叉</h4>
+      <p>文件始终只有一份。不会出现「你改的是 A 副本、同事收到的是 B 副本」这种事故，也不用反复确认哪版最新。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">02</div>
+      <h4>看得见、可核对</h4>
+      <p>Word 有修订层；Excel / PPT 有快照、diff、渲染图和锚点校验。AI 改了什么，你能当场看见，而不是收到一句「已完成」。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">03</div>
+      <h4>大稿也扛得住</h4>
+      <p>全稿块模型、一次取全稿、批量命令、多任务「并行规划 + 单写者提交」——上千段、几十张表的报告有对应的处理姿势。</p>
+    </div>
+  </div>
+
+  <div class="callout note">
+    <p><b>面向谁：</b>用 WPS 写报告、做表、做汇报的人；以及愿意自己敲几条命令把流程自动化的同事。后三章（Word / Excel / PPT）各自独立，可以按需跳读。</p>
+  </div>
+</section>

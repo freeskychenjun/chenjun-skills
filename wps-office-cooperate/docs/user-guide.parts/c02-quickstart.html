@@ -1,0 +1,109 @@
+<section class="chapter" id="quickstart">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Quick Start</div>
+    <h2>5 分钟上手</h2>
+    <p class="chapter-sub">会说话就会用。想自己敲命令的，直接看后半段的五条命令。</p>
+  </header>
+
+  <h3 id="qs-env">先确认三件事</h3>
+  <div class="cards cols-3">
+    <div class="card">
+      <div class="card-ico">1</div>
+      <h4>一台 Windows 电脑</h4>
+      <p>Windows 10 / 11 都可以。系统自带的 PowerShell 5.1 足够，不必额外装运行时。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">2</div>
+      <h4>装了 WPS Office</h4>
+      <p>Writer / 表格 / 演示任一即可，2019 及以上版本。没装微软 Office 完全不影响。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">3</div>
+      <h4>skill 已就位</h4>
+      <p>安装目录下有 <code>SKILL.md</code> 与 <code>scripts\woc.ps1</code>。本机默认在 <code>C:\Users\Administrator\.agents\skills\wps-office-cooperate</code>。</p>
+    </div>
+  </div>
+
+  <h3 id="qs-ask">方式 A：直接跟 AI 说话（推荐）</h3>
+  <p>打开要改的文档，然后像跟同事交代事情一样说清楚三件事：<b>哪份、改哪里、要不要保存</b>。</p>
+
+  <div class="cards cols-2">
+    <div class="card">
+      <div class="card-ico">“</div>
+      <h4>Word</h4>
+      <p>「把《调规报告.docx》第 3 章润色一下，用修订模式。先别保存，我看看修订再决定。」</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">“</div>
+      <h4>Excel</h4>
+      <p>「当前这张表，B 列的空单元格用上一行补齐，然后按日期升序排，最后给我一张按月份的透视表。」</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">“</div>
+      <h4>PPT</h4>
+      <p>「这份汇报第 5 页太挤了，把要点拆成两页，版式风格跟前面保持一致。」</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">“</div>
+      <h4>只是想连上看看</h4>
+      <p>「先接管这份文档，告诉我多少页、有没有未保存改动，然后等我指令。」——它不会顺手把全稿读一遍。</p>
+    </div>
+  </div>
+
+  <p>说完之后，你会看到这样的节奏：</p>
+  <ol class="steps">
+    <li><b>它先报告现场</b><p>「当前开着 1 份文档：<code>D:\报告\调规报告.docx</code>，未保存改动 2 处，非只读。准备修改这一份。」</p></li>
+    <li><b>标题变成「〔AI接管中〕 调规报告.docx」</b><p>这是窗口状态，不进修订、不写文件。你可以随时知道是哪一份被接手了。</p></li>
+    <li><b>改动出现</b><p>Word 出现修订与批注；Excel 单元格变化；PPT 页面重排。它边做边报进度。</p></li>
+    <li><b>它停下来等你确认</b><p>默认<b>不保存</b>。你说「可以，保存吧」，它才落盘。</p></li>
+  </ol>
+
+  <div class="callout warn">
+    <p><b>说得越具体，返工越少：</b>「改第 3 章」比「改一下」好；「保持现有格式、只动文字」比「弄好看点」好；「改完先别存」能让你保留后悔的机会。</p>
+  </div>
+
+  <h3 id="qs-cli">方式 B：自己敲命令</h3>
+  <p>所有能力都有命令行入口，输出永远是一段 JSON。先把两个路径存成变量（把 <code>&lt;skill&gt;</code> 换成你的安装目录）：</p>
+
+<pre class="code"><code>$skill = "C:\Users\Administrator\.agents\skills\wps-office-cooperate"
+$woc   = "$skill\scripts\woc.ps1"</code></pre>
+
+  <p>然后是最小闭环——看状态、接管、读几段、收尾：</p>
+
+<pre class="code"><code># 1. 现在开着什么？有没有只读 / 未保存？
+&amp; powershell -NoProfile -ExecutionPolicy Bypass -File $woc word status
+
+# 2. 接管一份文档（已开着就直接连上；没开就打开）
+&amp; powershell -NoProfile -ExecutionPolicy Bypass -File $woc word open -Doc "D:\报告\调规报告.docx"
+
+# 3. 读段落表（先只读 5 段，别一上来读全稿）
+&amp; powershell -NoProfile -ExecutionPolicy Bypass -File $woc word read -Doc "D:\报告\调规报告.docx" -Count 5
+
+# 4. 收尾：还原标记并汇报残留进程
+&amp; powershell -NoProfile -ExecutionPolicy Bypass -File $woc word close -Doc "D:\报告\调规报告.docx"</code></pre>
+
+  <p>每条命令返回一段 JSON：</p>
+<pre class="code"><code>{"ok":true,"result":{ ... }}
+{"ok":false,"error":{"code":"READONLY","message":"document is read-only"}}</code></pre>
+
+  <div class="callout tip">
+    <p><b>第一次跑会多花约 1 秒</b>：首次调用会用系统自带的 <code>csc.exe</code> 把 helper 编译出来，之后按源码哈希缓存，不再编译。这是正常的，不是卡住。</p>
+  </div>
+
+  <h3 id="qs-verify">30 秒自检</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>检查项</th><th>应该看到</th></tr></thead>
+      <tbody>
+        <tr><td>命令能跑通</td><td><code>{"ok":true,...}</code>，退出码 0</td></tr>
+        <tr><td>能看见接管</td><td>WPS 标题/标签出现「〔AI接管中〕」；<code>status</code> 里 <code>hinted:true</code></td></tr>
+        <tr><td>能读到内容</td><td><code>read</code> 返回段落/单元格/页面列表，正文是中文而不是乱码</td></tr>
+        <tr><td>能安全退出</td><td><code>close</code> 返回 <code>processes</code> 与 <code>documentsLeft</code>，标题恢复原名</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout note">
+    <p>自检不过？跳到 <a href="#troubleshoot">第 10 章 排障手册</a>，按「现象 → 原因 → 怎么办」查；安装位置与发布见 <a href="#install">第 8 章</a>。</p>
+  </div>
+</section>

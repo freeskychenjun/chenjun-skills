@@ -1,0 +1,100 @@
+<section class="chapter" id="install">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Install · Self-check</div>
+    <h2>安装与自检</h2>
+    <p class="chapter-sub">没有安装程序、没有后台服务、不写注册表。放到 skills 目录、跑一次自检，就能用。</p>
+  </header>
+
+  <p class="lead">
+    整套东西就是<b>一个目录</b>：PowerShell 脚本 + 一份给 AI 看的 <code>SKILL.md</code> + helper 的 C# 源码 + 参考文档。
+    把它放进本机的 skills 目录即可；helper 会在第一次调用时自动编译，之后按源码哈希缓存。
+  </p>
+
+  <h3>目录长什么样</h3>
+<pre class="code"><code>wps-office-cooperate\
+  SKILL.md              # 给 AI 看的说明书（能力、命令、铁律）
+  README.md             # 给人看的项目说明
+  publish.ps1           # 发布/安装到 skills 目录
+  scripts\
+    woc.ps1             # 统一入口（推荐）
+    word.ps1            # 三端可直接调（需自己带 -Mta）
+    excel.ps1
+    ppt.ps1
+    office.ps1          # 旧别名，转发到三端
+    woc.cmd             # cmd.exe 里用的包装（参数简单时）
+    tasks*.ps1          # 多任务切分/合并/提交
+    helper\             # helper 的 C# 源码，首次调用自动编译
+  reference\            # 工作流、quirks、加密、版式契约
+  tests\run_all.ps1     # 回归测试
+  docs\                 # 示例截图
+</code></pre>
+
+  <h3>装到本机</h3>
+  <p><b>方式 A：用发布脚本（推荐）。</b>在仓库根目录执行：</p>
+<pre class="code"><code># 默认目标：C:\Users\&lt;你&gt;\.agents\skills\wps-office-cooperate
+.\publish.ps1
+
+# 指定目标：必须形如 ...\skills\&lt;name&gt;，脚本会先 staging 再切换
+.\publish.ps1 -Target "D:\skills\wps-office-cooperate"</code></pre>
+  <p><b>方式 B：手工拷贝。</b>把整个目录放到 <code>%USERPROFILE%\.agents\skills\wps-office-cooperate</code>（或你所在 agent 的 skills 根目录）。目录名保持 <code>wps-office-cooperate</code>，AI 通过 <code>SKILL.md</code> 识别它。</p>
+
+  <div class="callout tip">
+    <p>发布脚本是「先写 staging 再整体切换」的，中途失败不会留下半套文件。升级同理：重新跑一次 <code>publish.ps1</code> 即可，旧目录建议先备份。</p>
+  </div>
+
+  <h3>首次自检</h3>
+<pre class="code"><code>$woc = "C:\Users\Administrator\.agents\skills\wps-office-cooperate\scripts\woc.ps1"
+&amp; powershell -NoProfile -ExecutionPolicy Bypass -File $woc word doctor</code></pre>
+  <p>看四组字段：</p>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>字段</th><th>期望</th><th>不对怎么办</th></tr></thead>
+      <tbody>
+        <tr><td><code>apps.wps.installed</code> / <code>version</code></td><td><code>true</code>，版本 12 及以上</td><td>先手动打开一次 WPS；确认装的是 WPS 而不是只有微软 Office</td></tr>
+        <tr><td><code>app.path</code> / <code>app.build</code></td><td>指向 <code>wps.exe</code></td><td>若显示 Word 16 但行为像 WPS，说明 CLSID 被用户级注册表覆盖 —— 以 <code>path</code> + <code>build</code> 为准，不是故障</td></tr>
+        <tr><td><code>running</code> / 文档清单</td><td>能列出你开着的文档</td><td>没开文档就先 <code>open</code> 一份再测</td></tr>
+        <tr><td>渲染可用性</td><td><code>render.ok: true</code></td><td>渲染失败通常是 WPS 弹窗挡着或进程无响应</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>跑测试（可选）</h3>
+<pre class="code"><code># 只跑 fast 层：不需要 WPS，几十秒出结果
+.\tests\run_all.ps1 -SkipWps
+
+# 全量：需要 WPS 与真实文档
+.\tests\run_all.ps1
+.\tests\run_all.ps1 -Layer wps</code></pre>
+  <p class="small">fast 层覆盖三端参数消费、JSON 契约、helper 编译与错误码；wps 层需要在本机打开真实文档，验证改写、快照、渲染等行为。</p>
+
+  <h3>升级、回滚、卸载</h3>
+  <div class="cards cols-3">
+    <div class="card">
+      <div class="card-ico">↑</div>
+      <h4>升级</h4>
+      <p><code>git pull</code> 后重跑 <code>publish.ps1</code>。helper 源码变了会在下次调用时自动重编译（多约 1 秒），无需手工清理缓存。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">←</div>
+      <h4>回滚</h4>
+      <p>切回旧 commit 再发布。建议升级前保留上一版目录副本——它是纯文件，回滚就是换目录。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">×</div>
+      <h4>卸载</h4>
+      <p>删掉目录即可。若上次异常退出留下「〔AI接管中〕」标记：重开 WPS，或再发一条 <code>hint -Clear</code> 让它还原。没有服务、没有自启动项。</p>
+    </div>
+  </div>
+
+  <h3>权限与磁盘足迹</h3>
+  <ul>
+    <li><b>不需要管理员权限</b>（装到用户目录时）；只需要对要改的文档有读写权限。</li>
+    <li><b>不需要联网</b>：全部是本地 COM 调用，不发任何网络请求。</li>
+    <li><b>会写这些地方</b>：<code>%LOCALAPPDATA%\wps-office-cooperate\</code>（helper 编译缓存、快照、trace 日志）、你指定的 <code>-Out</code> 目录（渲染图）、<code>handoff</code> 会在文档旁生成 <code>.handoff.md</code>。</li>
+    <li><b>单位安全软件可能延迟清理新写的临时文件</b>：如果渲染图或快照「刚刚还在、过一会儿没了」，换一个输出目录重跑，或在交付前把它们复制到固定位置。</li>
+  </ul>
+
+  <div class="callout note">
+    <p>装完先回 <a href="#quickstart">第 2 章</a> 跑一遍 30 秒自检；如果第一步就失败，直接看 <a href="#troubleshoot">第 10 章</a> 的「第一分钟」。</p>
+  </div>
+</section>

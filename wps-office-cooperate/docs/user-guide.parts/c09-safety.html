@@ -1,0 +1,108 @@
+<section class="chapter" id="safety">
+  <header class="chapter-head">
+    <div class="chapter-kicker">Safety · Boundaries</div>
+    <h2>安全边界</h2>
+    <p class="chapter-sub">它能改你真在编辑的文件，所以下面这些是硬约束，不是风格建议。</p>
+  </header>
+
+  <p class="lead">
+    这套 skill 的权限来自「你打开的那份文档」——它对文件有真实的写权限，也能看到全文。
+    因此它的设计刻意收窄：<b>不替你保存、不关你没让它关的文档、不杀进程、不联网、不碰只读文件</b>。
+    理解这九条，能避免绝大多数「改错了/丢了/分叉了」的事故。
+  </p>
+
+  <h3>九条铁律</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>#</th><th>铁律</th><th>越界的后果</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td><b>一份文档一条通道</b>：协作期间不要用其它离线工具改同一份</td><td>文件被 WPS 独占，写盘 <code>PermissionError</code>；即便成功也产出副本，从此两份分叉</td></tr>
+        <tr><td>1</td><td><b>先看现场再动手</b>：先 <code>status</code>，说出完整路径与工作表名</td><td>改到同名/近名的另一份文档；在错误的工作簿里写数</td></tr>
+        <tr><td>2</td><td><b><code>readOnly</code> 就是不许改</b></td><td>另存、改文件属性、杀占用进程都是绕过行为，会把问题转嫁给用户</td></tr>
+        <tr><td>3</td><td><b>不替用户关文档</b>：只关本次明确处理的那一份</td><td>用户在同实例里开的其它文档被一起关掉，未保存内容丢失</td></tr>
+        <tr><td>4</td><td><b>收尾要交账</b>：<code>close</code> 并汇报 <code>processes</code> / <code>documentsLeft</code>；只清自己起的无窗口 <code>/Automation</code> 实例</td><td>按映像名批量杀 <code>wps.exe</code> 会连用户正在编辑的窗口一起杀掉</td></tr>
+        <tr><td>5</td><td><b>落盘后提醒密文</b></td><td>用户把密文发给同事，对方打不开；或误以为文件损坏</td></tr>
+        <tr><td>6</td><td><b>落盘前想好怎么反悔</b></td><td>Word 格式类改动不进修订、<code>save</code> 又清空撤销栈 → 保存即不可逆</td></tr>
+        <tr><td>7</td><td><b>分清「连上」与「动手」</b>：用户只说看看，就只报摘要</td><td>把「帮我看看这份文档」做成「读全稿 + 渲染 + 改格式」</td></tr>
+        <tr><td>8</td><td><b>公式与脚注是原生对象</b>：不进修订、不吃整段替换</td><td>整段 <code>set_text</code> 会把脚注一起删掉；公式被替换成纯文本</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>它明确不会做的事</h3>
+  <div class="cards cols-2">
+    <div class="card">
+      <div class="card-ico">○</div>
+      <h4>不主动保存</h4>
+      <p>除了 <code>close -Save</code> 或你明确要求，命令不会把改动写进文件。改完停在那儿等你复核，是默认行为。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">○</div>
+      <h4>不上传、不联网</h4>
+      <p>全部是本机 COM 调用，输出只到本地 stdout。快照与本机日志都在 <code>%LOCALAPPDATA%</code> 下。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">○</div>
+      <h4>不改文件属性、不杀进程</h4>
+      <p>不会为了「能写」去清只读位、改 ACL 或结束 WPS；遇到只读就报 <code>READONLY</code> 交回给你。</p>
+    </div>
+    <div class="card">
+      <div class="card-ico">○</div>
+      <h4>不碰你没点名的文档</h4>
+      <p>每个写命令都带 <code>-Doc</code> 或明确的工作表/页范围；不会「顺手」整理同一个实例里的其它文件。</p>
+    </div>
+  </div>
+
+  <h3>数据与隐私</h3>
+  <ul>
+    <li><b>快照含全文</b>：<code>snapshot</code> 默认写到 <code>%LOCALAPPDATA%\wps-office-cooperate\</code>，内容是段落文本。敏感文档用完可以删除；跨机器接力用 <code>-Out</code> 时注意落点。</li>
+    <li><b>交接单写在文档旁</b>：<code>handoff</code> 生成 <code>.handoff.md</code>，可能被一起打包交付。交付前确认是否需要保留。</li>
+    <li><b>渲染图是文档的视觉副本</b>：<code>render</code> 的输出目录别随手指到公共共享盘。</li>
+    <li><b>trace 日志可能含窗口标题与路径</b>：排查完记得关掉 <code>WOC_TRACE</code>。</li>
+  </ul>
+
+  <h3>密文：单位透明加密环境必读</h3>
+  <p>
+    如果单位装了透明加密（Agile DGS 一类），WPS 从磁盘读文件时会自动解密，但<b>写回磁盘的是密文</b>。
+    现象是：WPS 里一切正常，但把文件发给别人、或用脚本读取时报错。
+  </p>
+<pre class="code"><code># 自查：看文件头 8 字节
+$bytes = Get-Content -Path "D:\报告\调好版.docx" -Encoding Byte -TotalCount 8
+($bytes | ForEach-Object { '{0:X2}' -f $_ }) -join ' '
+
+# 明文 Office： 50 4B 03 04 14 00 06 00   （PK…）
+# 密文：       17 DA 5F A0 16 33 CD 9A</code></pre>
+  <ul>
+    <li><b>COM 路线不受影响</b>：改文档、读文档都正常，只有 <code>save</code> 落盘（含 PDF 导出）产生密文。</li>
+    <li><b>交付前解密</b>：用 FastDycrypt 的 <code>engine\dec.ps1 -Paths &lt;文件或目录&gt; -InPlace -DeleteBackupAfterSuccess -NoPause -NoLog</code>（约 9 秒/份），或用 <code>decrypt-office-pdf</code> 技能；解密成功的判据是文件头恢复成 <code>50 4B</code>。</li>
+    <li><b>不要把解过密的文件再用 WPS 存一遍</b>，否则又变回密文；不要再手改密文文件。</li>
+  </ul>
+
+  <h3>落盘前的反悔清单</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>改动类型</th><th>怎么反悔</th><th>什么时候失效</th></tr></thead>
+      <tbody>
+        <tr><td>Word 文字（修订）</td><td>拒绝修订：<code>revisions -Action reject</code>，或用户在界面上逐条拒绝</td><td>用户接受了修订之后</td></tr>
+        <tr><td>Word 格式 / 表格结构 / 页设置</td><td><code>undo -Count N</code>；Save 前也可让用户直接 Ctrl+Z</td><td><b>一旦保存</b>（撤销栈被清空）</td></tr>
+        <tr><td>Excel / PPT 的任何改动</td><td>改前 <code>snapshot</code>，改后 <code>diff</code>；必要时 <code>restore</code></td><td>快照被覆盖前；这两端 Ctrl+Z 撤不回 Agent 的批量改动</td></tr>
+        <tr><td>整个文件</td><td>关闭不保存后重开；或从版本库/备份恢复</td><td>文件被覆盖保存一次之后</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>多人同时编辑时</h3>
+  <ul>
+    <li><b>同一份文档不要双开</b>：<code>open</code> 返回 <code>multiInstanceWarning</code> 时，本 skill 只能接第一个注册实例，另一份会互相覆盖。</li>
+    <li><b>人可能在你操作期间改文档</b>：写命令结果里出现 <code>changedOutside</code>，先 <code>diff</code> 再继续；不要假定你读到的段落还是原文。</li>
+    <li><b>写完不要立刻保存</b>：把 <code>diff</code> 结果与待裁决项交给用户，让他决定存不存。</li>
+  </ul>
+
+  <h3>真出了事，按这个顺序处理</h3>
+  <ol class="steps">
+    <li><b>先停手</b><p>不要再发写命令，尤其不要连发重试——错误状态下重试只会扩大改动范围。</p></li>
+    <li><b>保住现场</b><p><code>close -Doc &lt;路径&gt;</code>（不带 <code>-Save</code>）让文件回到磁盘上的版本；或让用户直接关掉不保存后重开。</p></li>
+    <li><b>对账</b><p><code>diff -Since last</code> 看这一轮到底改了什么；对照 <code>revisions -Action list</code> 与批注，确认哪些是 AI 的、哪些是人的。</p></li>
+    <li><b>恢复</b><p>能局部回退就局部（拒绝修订、<code>undo</code>、单表快照）；回不去就从备份/版本库取回，再决定是否重做。</p></li>
+  </ol>
+</section>

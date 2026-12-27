@@ -1,0 +1,575 @@
+<section class="chapter" id="ppt">
+  <header class="chapter-head"><div class="chapter-kicker">PPT · WPS 演示</div><h2>PPT：在 WPS 里实时改演示文稿</h2>
+    <p class="chapter-sub">你开着 WPS 演示，AI 就在这份活稿上建页、改字、换图、放图表、套模板——改动当场出现在屏幕上，没有第二份副本，也不用你事后再合并。</p>
+  </header>
+
+  <p class="lead">这一章是给"要让 AI 帮我做/改演示文稿"的人写的。前半章讲清九类能力和每条命令管什么，后半章是三条可照抄的路径：从零建稿、改现成稿、套公司模板；再给三个真实场景的完整动作序列，最后是交付前的门禁、排障和收尾。只想抄命令的可以直接跳到<a href="#ppt-quickref">命令速查</a>；第一次用建议先读<a href="#ppt-limits">限制与注意</a>，那里写着"为什么必须先拍快照"。</p>
+
+  <h3 id="ppt-capability">先看能力：九张卡片</h3>
+  <div class="cards cols-3">
+    <div class="card"><div class="card-ico">🎨</div><h4>整稿风格打底</h4><p><code>theme</code> 一次定下五种颜色（主色、强调色、标题、正文、弱化）、中英字体、页脚文字和页码开关，之后每张新页自动跟随；落在深色块上的文字会自动改白。</p></div>
+    <div class="card"><div class="card-ico">📑</div><h4>预设版式建页</h4><p>五档老骨架：封面 <code>title</code>、章节 <code>section</code>、要点 <code>bullets</code>、两栏 <code>two</code>、结束 <code>end</code>；八档成品页：<code>cards</code>、<code>stats</code>、<code>timeline</code>、<code>process</code>、<code>compare</code>、<code>summary</code>、<code>gallery</code>、<code>split</code>。几何随 16:9 / 4:3 自适应。</p></div>
+    <div class="card"><div class="card-ico">🧩</div><h4>自由与结构化版面</h4><p><code>canvas</code> 自己给坐标、<code>edges</code> 用真连接线连到框边；<code>grid</code> 按行与 <code>span</code> 排、不用给坐标；<code>slide -Action reuse</code> 复制整页后按形状名换字换图。</p></div>
+    <div class="card"><div class="card-ico">✏️</div><h4>形状级改字与批量格式</h4><p><code>text</code> 带 <code>expect</code> 锚校验，原文开头不符就整批一条不改；<code>textbox</code> 加命名文本框；<code>format</code> 调字体字号颜色；<code>font</code> 一次统一全稿字体（含组合与表格）。</p></div>
+    <div class="card"><div class="card-ico">🔁</div><h4>全稿查找替换</h4><p><code>replace</code> 同时扫正文、组合内部、表格单元格、备注、页脚；每处写入前回读校验，字号字体颜色不掉；自动存 <code>prereplace</code> 快照，一条 <code>restore</code> 整批回滚。</p></div>
+    <div class="card"><div class="card-ico">📊</div><h4>原生图表与图形</h4><p><code>chart</code> 建的是真图表对象，数据留内嵌工作簿里，读者能就地改数、切类型；<code>shape</code> + <code>connect</code> 搭框图；<code>crop</code> 套版裁切；<code>bg</code> 背景纹理；<code>anim</code> 切换与入场。</p></div>
+    <div class="card"><div class="card-ico">🖼️</div><h4>素材与套版</h4><p><code>table</code> 建表、<code>image</code> 插图、<code>picture</code> 全稿换 logo、<code>comment</code> 把校审意见钉到形状上、<code>master -Action rebase</code> 套外来模板。</p></div>
+    <div class="card"><div class="card-ico">🗂️</div><h4>分册拆分与合并</h4><p><code>split</code> 按区间拆成独立分册，设计母版不丢；<code>merge</code> 把多份稿的页插进汇总稿，每页保留原版式；<code>master</code> 批量页脚、换版式。</p></div>
+    <div class="card"><div class="card-ico">🚦</div><h4>交付门禁与导出</h4><p><code>render</code> 逐页与六页拼图目检、<code>check</code> 10 条规则分级门禁、<code>export</code> 出 PDF/PNG/JPG/markdown、<code>outline</code> 导出大纲给"AI 写讲稿"供料。</p></div>
+  </div>
+
+  <div class="callout tip"><p><strong>如果你只记三件事：</strong>① PPT 没有修订层，外部改动也不进撤销栈——批量动手前先 <code>snapshot</code>；② <code>chart</code> 必须先把窗口打开（<code>open -Show</code>），而且只收字面值；③ <code>save</code> / <code>export</code> 落盘可能是密文，发给别人之前先解密。</p></div>
+
+  <figure class="shot">
+    <img data-img="ppt-overview" alt="六页拼图总览：封面、目录页、章节页、要点页、表格页、结束页，均带页码">
+    <figcaption>上图：用 <code>theme</code> + 预设版式一次生成的汇报稿。总览图由 <code>render -Overview</code> 生成，每 6 页拼一张并带页码，是交付前"过一遍全稿"最经济的方式。</figcaption>
+  </figure>
+
+  <h3 id="ppt-quickref">命令速查</h3>
+  <p>命令前缀统一是 <code>office.ps1 ppt &lt;命令&gt;</code>，也可以直接调 <code>ppt.ps1 &lt;命令&gt;</code>。输出永远是一段 JSON：<code>{"ok":true,"result":{…}}</code> 或 <code>{"ok":false,"error":{"code":"…","message":"…"}}</code>。所有命令都接受 <code>-TimeoutSec</code>（默认 180 秒），返回 <code>TIMEOUT</code> 时多半是 WPS 弹了个对话框在等你。</p>
+
+  <div class="callout note"><p><strong>中文参数的铁律：</strong>中文（标题、正文、替换词）一律写进 UTF-8 的 JSON 文件再用 <code>-Items</code> / <code>-Data</code> 传，不要塞命令行——Windows PowerShell 5.1 会把命令行里的中文变成乱码。命令行只放 ASCII 参数（路径、档位名、数字）。</p></div>
+
+  <h4>新建与主题</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>doctor</code></td>
+          <td>—</td>
+          <td>自检：ProgID 是否注册、wpp 进程数、当前开着的演示文稿</td>
+          <td>接手前先跑一条，确认环境可用</td>
+        </tr>
+        <tr>
+          <td><code>status</code></td>
+          <td>—</td>
+          <td>实例与文稿清单：name / path / saved / readOnly / slides / active</td>
+          <td>报 <code>NOT_OPEN</code> 时先拿它核对路径</td>
+        </tr>
+        <tr>
+          <td><code>open</code></td>
+          <td><code>-Doc &lt;路径&gt; [-Show] [-ReadOnly] [-NoHint]</code></td>
+          <td>已开则复用，未开则打开；<strong>路径不存在会新建空稿并立即保存</strong></td>
+          <td>返回 <code>how:"created"</code> 就是新建，路径写错会留垃圾文件；<code>-Show</code> 让窗口可见，也是 <code>chart</code> 的前提</td>
+        </tr>
+        <tr>
+          <td><code>theme</code></td>
+          <td><code>-Set &lt;json&gt;</code> / <code>-Apply</code> / <code>-Reset</code> / 不带选项=查看</td>
+          <td>整稿风格打底：五色 + 字体 + 页脚 + 页码；<code>-Apply</code> 把已有页刷一遍并补页脚页码</td>
+          <td>主题存在本机 <code>%LOCALAPPDATA%\wps-office-cooperate\ppt-themes</code>，换机器要连 JSON 一起带走</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>建页与版式</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>read</code></td>
+          <td><code>-Doc [-From 1] [-Count 30]</code></td>
+          <td>逐页给出布局、形状名/编号/类型/几何/文字前 160 字、备注</td>
+          <td>改字前先 <code>read</code> 拿形状名；超过 30 页自动分页</td>
+        </tr>
+        <tr>
+          <td><code>slide</code></td>
+          <td><code>-Action add -Preset &lt;档位&gt; [-Title …] [-Items &lt;json&gt;] [-At N]</code></td>
+          <td>新建一页。老档 <code>title/section/bullets/two/end</code>，成品档 8 种；返回 <code>overflowWarnings</code> 与 <code>fontSizeDrops</code></td>
+          <td><code>overflowWarnings</code> 非空就别交：删字或换档位</td>
+        </tr>
+        <tr>
+          <td><code>slide -Preset cards…</code></td>
+          <td><code>cards｜stats｜timeline｜process｜compare｜summary｜gallery｜split</code>，字段见 <code>reference/ppt-presets.md</code></td>
+          <td>八档成品版式：卡片、大数字、时间线、流程、左右对比、编号总结、图集、半页图</td>
+          <td>标题缺了会报 <code>BAD_ARGS</code>；中文只放 JSON 文件里</td>
+        </tr>
+        <tr>
+          <td><code>slide -Action reuse</code></td>
+          <td><code>-From &lt;源页&gt; [-At N] -Items &lt;json&gt;</code></td>
+          <td>复制整页后按形状名换文字/换图，页码自动改成「新页号 / 总页数」</td>
+          <td><code>-At</code> 是尽力而为；要精确再补一条 <code>-Action move</code></td>
+        </tr>
+        <tr>
+          <td><code>slide -Action dup/move/delete</code></td>
+          <td><code>-Index N [-At M｜-To M]</code></td>
+          <td>复制 / 移动 / 删除某一页</td>
+          <td>删页不可撤销，删前 <code>snapshot</code></td>
+        </tr>
+        <tr>
+          <td><code>canvas</code></td>
+          <td><code>slide -Action add -Preset canvas -Items &lt;json&gt;</code></td>
+          <td>自由版面：每个 item 用 <code>box:[x,y,w,h]</code> 给坐标，<code>edges</code> 用 <code>AddConnector</code> 真连到形状边</td>
+          <td>它不替你避让，重叠要自己调 <code>box</code>；越界会逐条报</td>
+        </tr>
+        <tr>
+          <td><code>grid</code></td>
+          <td><code>slide -Action add -Preset grid -Items &lt;json&gt;</code></td>
+          <td>结构化版面：按 <code>rows</code> / <code>span</code> 排，宽度按 span 均分，不用给坐标</td>
+          <td>"左图右文 / 2×2 卡片 / 上表下结论"最省事</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>改字与替换</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>text</code></td>
+          <td><code>-Slide N (-Shape 名｜-ShapeIdx n) (-Text …｜-TextFile) [-Expect 原文开头]</code>；批量 <code>-Items</code></td>
+          <td>改指定形状的文字，逐条返回 before / textAfter</td>
+          <td>强烈建议显式 <code>-Shape</code>；<code>expect</code> 不符整批拒绝（<code>ANCHOR_MISSING</code>）</td>
+        </tr>
+        <tr>
+          <td><code>textbox</code></td>
+          <td><code>-Slide N (-Text …｜-TextFile) [-Name 名] [-L -T -W -H pt]</code></td>
+          <td>新增文本框（可命名，中文字体字号对齐一起给）</td>
+          <td>命名后 <code>text</code> / <code>format</code> / <code>connect</code> 都能按名直达</td>
+        </tr>
+        <tr>
+          <td><code>replace</code></td>
+          <td><code>-Find &lt;词&gt; [-Replace &lt;新词&gt;] [-Scope …] [-Slides …] [-Regex] [-Case] [-DryRun] [-Items]</code></td>
+          <td>全稿查找替换：正文 / 组合内部 / 表格单元格 / 备注 / 页脚；省略 <code>-Replace</code> = 删除匹配</td>
+          <td>先 <code>-DryRun</code> 出清单；自动存 <code>prereplace</code> 快照；母版默认不动</td>
+        </tr>
+        <tr>
+          <td><code>font</code></td>
+          <td><code>-Font 宋体 [-From N] [-To M]</code></td>
+          <td>全稿统一字体，含组合内部与表格单元格，不动字号颜色</td>
+          <td>换字体常让字变宽而多折行，跑完必须 <code>render -Overview</code></td>
+        </tr>
+        <tr>
+          <td><code>format</code></td>
+          <td><code>-Slide N -Shape &lt;名&gt;</code> + 字体/字号/加粗/斜体/颜色/对齐/填充</td>
+          <td>改单个形状的文字格式，返回回读值</td>
+          <td>挤爆的框用 <code>-Size</code> 收一档</td>
+        </tr>
+        <tr>
+          <td><code>search</code> / <code>selection</code></td>
+          <td><code>-Text &lt;词&gt; [-Max 50] [-Case]</code> / 无参</td>
+          <td>跨页找文字（页号/形状名/片段）；看用户当前页与选中的形状</td>
+          <td>散落在几十页的词先 <code>search</code> 摸清位置，再决定用 <code>replace</code></td>
+        </tr>
+        <tr>
+          <td><code>notes</code></td>
+          <td><code>-Slide N (-Text …｜-TextFile｜-Clear)</code></td>
+          <td>写 / 清演讲者备注</td>
+          <td><code>outline</code> 导出时会连备注一起读</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>图形、图表与图片</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>table</code></td>
+          <td><code>-Slide N -Data &lt;json&gt; [-L -T -W -H] [-Size 14]</code></td>
+          <td>建表并填内容，首行默认加粗表头</td>
+          <td>默认 90% 页宽、纵向 y≈62%，给上方正文留位置</td>
+        </tr>
+        <tr>
+          <td><code>image</code></td>
+          <td><code>-Slide N -Path &lt;图&gt; [-L -T] [-W/-H pt]</code></td>
+          <td>插图（缺省居中），返回最终尺寸</td>
+          <td>路径含中文也行；图占页宽小于 20% 时会提醒字可能太小</td>
+        </tr>
+        <tr>
+          <td><code>picture</code></td>
+          <td><code>-Action list [-Slides …]</code>；<code>-Action replace -New &lt;图&gt; [-Match "size:56x57"｜-Ids "12,3"] [-DryRun] [-FitInside] [-KeepCrop]</code></td>
+          <td>全稿换 logo / 换效果图，沿用原几何（先插新图→还原位置尺寸→再删旧图）</td>
+          <td>组合内的图只列不换（进 <code>skipped</code>）；先 list 再 DryRun 再真跑</td>
+        </tr>
+        <tr>
+          <td><code>crop</code></td>
+          <td><code>-Slide -Shape &lt;图片名&gt; [-Path &lt;图&gt;] [-Focus top｜center｜bottom｜left｜right] [-Fit cover｜contain] [-L -T -W -H]</code></td>
+          <td>满版套图 / 人像裁切：<code>cover</code> 铺满裁溢出、<code>contain</code> 完整显示居中</td>
+          <td>单位是点不是比例；<strong>裁完不要再改 W/H</strong>（会洗掉裁切）；必须 <code>render</code> 目检</td>
+        </tr>
+        <tr>
+          <td><code>chart</code></td>
+          <td><code>-Action add -Slide N -Data &lt;json&gt; [-Type column｜barh｜line｜pie｜area｜doughnut｜scatter] [-Title] [-Legend] [-LegendPos] [-DataLabels] [-Trendline]</code>；<code>-Action list</code></td>
+          <td>原生可编辑图表，数据经内嵌工作簿写入</td>
+          <td><strong>必须 <code>open -Show</code> 开窗口；只收字面值；最多 3 系列；<code>radar</code> 是名义支持</strong></td>
+        </tr>
+        <tr>
+          <td><code>shape</code></td>
+          <td><code>-Action add -Type rect｜roundrect｜ellipse [-L -T -W -H] [-Fill] [-Line] [-Text …] [-Name 名]</code>；<code>-Action delete -Name</code></td>
+          <td>画色块 / 圆角矩形 / 椭圆（可带字），或按名删形状</td>
+          <td><code>-Name</code> 是 <code>connect</code> 的前提；不命名就只能靠 <code>-ShapeIdx</code></td>
+        </tr>
+        <tr>
+          <td><code>connect</code></td>
+          <td><code>-Slide N -FromShape &lt;名&gt; -ToShape &lt;名&gt; [-Kind straight｜elbow｜curve] [-Arrow end] [-Label …] [-FromSide/-ToSide]</code></td>
+          <td>形状之间拉真连接线（框图用），边自动选，回读 <code>connected.begin/end</code> 判真连</td>
+          <td>别用 <code>-Arrow both</code>（起始箭头在 WPS 未必生效）；<code>-From/-To</code> 是页码，不是形状</td>
+        </tr>
+        <tr>
+          <td><code>smartart</code></td>
+          <td><code>-Action add -Slide N -Preset &lt;版式&gt; -Items &lt;json&gt;</code>；<code>-Action list</code></td>
+          <td>原生 SmartArt 占位（134 种中英文版式名）</td>
+          <td>本机 WPS 12.1 只能建、节点文字写不进（返回 <code>nodes:0</code>）——要可控框图用 <code>shape</code> + <code>connect</code></td>
+        </tr>
+        <tr>
+          <td><code>bg</code></td>
+          <td><code>-Slide N｜-All [-Color #RRGGBB] [-Gradient] [-Texture paper｜grid｜dot｜gradient] [-Image] [-Reset]</code></td>
+          <td>页面背景 / 纹理；不给 <code>-Slide</code> 默认整稿</td>
+          <td>渐变用 <code>-Texture gradient</code>，<code>-Gradient</code> 写了回读仍是不生效的实心；<code>-Reset</code> 交还母版</td>
+        </tr>
+        <tr>
+          <td><code>anim</code></td>
+          <td><code>-Slide N｜-All [-Transition …] [-Effect …] [-OnClick] [-Duration 0.6]</code></td>
+          <td>切换与入场动画，返回 <code>transition.matches</code> 与 <code>MainSequence</code> 条数</td>
+          <td>只能证明写入，不能证明放映真播——交付前 F5 人工看一眼</td>
+        </tr>
+        <tr>
+          <td><code>align</code> / <code>zorder</code></td>
+          <td><code>-Mode left｜right｜top｜bottom｜center-h｜same-width｜same-height｜distribute-h｜distribute-v [-Shapes]</code> / <code>-Name [-Where front｜back]</code></td>
+          <td>对齐、等距分布、统一尺寸；置顶置底</td>
+          <td>图片压住文字时用 <code>zorder -Where front</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>母版、模板与拆分合并</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>master -Action list</code></td>
+          <td>—</td>
+          <td>设计/版式清单 + 每页现在的版式与页脚状态</td>
+          <td>接手外来老稿先看这一条</td>
+        </tr>
+        <tr>
+          <td><code>master -Action footer</code></td>
+          <td><code>[-Text 页脚] [-PageNum] [-Date] [-SkipCover] [-Slides …] [-Clear]</code></td>
+          <td>批量页脚 + 页码 + 日期，封面可跳过；<code>-Clear</code> 全清</td>
+          <td><strong>别用 <code>-PageNum</code></strong>：WPS 12 上页码占位符每页都显示 "1"；成品版式自带普通文本框页码</td>
+        </tr>
+        <tr>
+          <td><code>master -Action layout</code></td>
+          <td><code>-Layout 1..11 [-Slides …] [-DryRun]</code></td>
+          <td>批量换版式（只认旧常量：1 标题页、2 标题和文本、3 节标题、4 两栏、5 比较、6 仅标题、7 空白…）</td>
+          <td>换完必须 <code>render</code> 看有没有丢占位符内容</td>
+        </tr>
+        <tr>
+          <td><code>master -Action rebase</code></td>
+          <td><code>-Path &lt;模板稿&gt; -Out &lt;新稿&gt; [-Layout n] [-KeepTemplatePages]</code></td>
+          <td>以外来模板为底，把本稿的页搬进去，内容页继承模板的母版与版式</td>
+          <td>方向别反：是把内容页搬进模板稿，不是往空白稿里粘设计；源稿不动</td>
+        </tr>
+        <tr>
+          <td><code>split</code></td>
+          <td><code>-Chunks "1-16,17-32,…" -Out &lt;目录&gt; [-Prefix 名字] [-DryRun]</code></td>
+          <td>按区间拆成多个独立分册，源稿不动；整份复制再删区间外的页，设计母版保留</td>
+          <td>区间必须从 1 起连续覆盖全稿，<strong>有空隙直接报错</strong>；先 <code>-DryRun</code> 看计划</td>
+        </tr>
+        <tr>
+          <td><code>merge</code></td>
+          <td><code>-Sources "a.pptx,b.pptx" [-After N]</code> 或 <code>-Items sources.json</code></td>
+          <td>把来源稿的页依次插到目标稿（默认追加末尾），插完关掉来源稿</td>
+          <td>每页保留原版式，外观可能花；统一再 <code>theme -Apply</code> + <code>check</code>；返回 <code>from/to</code> 便于删段回退</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>校验与导出</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>render</code></td>
+          <td><code>-Doc [-From 1] [-To 4] -Out &lt;目录&gt; [-Width 1100]</code>；总览 <code>-Overview</code>（每次 ≤24 页，6 页拼一张并带页码）</td>
+          <td>逐页 EMF→PNG（每次最多 4 页）；写盘者是 helper，所以是明文</td>
+          <td>约 355 ms/页；设计阶段渲一次总览，之后只渲改动页</td>
+        </tr>
+        <tr>
+          <td><code>audit</code></td>
+          <td><code>[-From/-To] [-MinFont 12]</code></td>
+          <td>机械体检：文字溢出、字号过小、越出页面、形状重叠、空页、无标题页</td>
+          <td>人工老稿误报多（背景色块、logo、矩形标题），结论以 <code>render</code> 目检为准</td>
+        </tr>
+        <tr>
+          <td><code>check</code></td>
+          <td><code>[-Profile report｜review｜bid｜internal] [-MinSeverity blocker] [-Rules …] [-Config 规则.json] [-Out 报告.md｜.json] [-ExitCode]</code></td>
+          <td>交付前门禁：10 条规则按 blocker/major/minor/info 分级，给 <code>verdict</code>；<code>-ExitCode</code> 有 blocker 时返回码 3</td>
+          <td>只读零风险；误报用 <code>-Config</code> 白名单抑制，被抑制项单列在 <code>suppressed</code></td>
+        </tr>
+        <tr>
+          <td><code>outline</code></td>
+          <td><code>[-Out 大纲.md｜.json]</code></td>
+          <td>导出每页标题 + 要点 + 备注（按上→下、左→右的阅读序）</td>
+          <td>给"AI 写讲稿"供料：命令只负责抽取，写稿交给模型，再用 <code>notes</code> 写回</td>
+        </tr>
+        <tr>
+          <td><code>export</code></td>
+          <td><code>-Format pdf｜png｜jpg｜md [-Slides "1-5,8"] [-Out] [-Width 1600] [-Quality 88]</code></td>
+          <td>交付导出：PDF 走 <code>SaveCopyAs</code>（不改打开中的身份）；PNG/JPG 走剪贴板故为明文；<code>md</code> 等于 <code>outline</code></td>
+          <td><strong>本机 PDF 落盘是密文</strong>，返回 <code>encrypted:true</code> 就是提醒，发人前先解密</td>
+        </tr>
+        <tr>
+          <td><code>view</code></td>
+          <td><code>-Slide N</code></td>
+          <td>把 WPS 窗口切到那一页</td>
+          <td>唯一让用户"跟着看"的手段，不改任何内容</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>快照与收尾</h4>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>命令</th><th>常用参数</th><th>作用</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot</code></td>
+          <td><code>[-Tag 名]</code></td>
+          <td>存文本级快照：每页形状名 + 文字（默认存本机 <code>ppt-snapshots</code>）</td>
+          <td>任何批量改动前先打底</td>
+        </tr>
+        <tr>
+          <td><code>diff</code></td>
+          <td><code>[-Since 快照｜tag]</code></td>
+          <td>和快照比：哪页哪个形状的文字变了（before→after）、页有没有增删</td>
+          <td>改完先 <code>diff</code> 对账，再 <code>render</code> 目检</td>
+        </tr>
+        <tr>
+          <td><code>restore</code></td>
+          <td><code>[-Since 快照｜tag] [-Shapes "3!备注,4!title"]</code></td>
+          <td>文本级回滚（版式与新增形状不还原）</td>
+          <td><code>-Since prereplace</code> = 退回上一次 <code>replace</code> 之前，含组合/表格/备注/页脚</td>
+        </tr>
+        <tr>
+          <td><code>save</code></td>
+          <td><code>[-As &lt;路径&gt;]</code></td>
+          <td>保存 / 另存；目标是 <code>.pdf</code> 时直接导出 PDF</td>
+          <td>落盘可能被透明加密成密文，返回里会提示</td>
+        </tr>
+        <tr>
+          <td><code>close</code></td>
+          <td><code>[-Save]</code></td>
+          <td>关闭（<code>-Save</code> 有改动才存）；最后一份时退出实例</td>
+          <td>返回剩余进程数（<code>processes</code>）与文档数（<code>documentsLeft</code>）；关闭后同一路径可以再 <code>open</code></td>
+        </tr>
+        <tr>
+          <td><code>finish</code></td>
+          <td><code>[-Note "做了什么"] [-Toast] [-Quiet]</code></td>
+          <td>完成信号：托盘气泡 + 提示音，<strong>不碰文稿任何内容</strong></td>
+          <td>任务收尾默认调用</td>
+        </tr>
+        <tr>
+          <td><code>hint</code></td>
+          <td><code>-Doc &lt;路径&gt; [-Text "正在做什么"] [-SlideMark｜-NoSlideMark] [-Clear] [-Toast] [-Tray]</code></td>
+          <td>接管提示：托盘图标 + 窗口标题标记 + 按需的逐页药丸</td>
+          <td>默认零改动；药丸是内容不是窗口状态，收尾要清</td>
+        </tr>
+        <tr>
+          <td><code>quit</code></td>
+          <td>—</td>
+          <td>全部关闭并退出（不保存）</td>
+          <td>慎用；正常收尾用 <code>close</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout warn"><p><strong>第一条必须标红的限制：<code>chart</code> 的两道硬门。</strong>① 只有<b>已经开窗口</b>的稿子才能建图表——先 <code>open -Show</code>，否则报 <code>NO_WINDOW</code>；② 数据<b>只收字面值</b>，写公式不生效；数据经内嵌工作簿写入，超过 3 个系列会被告知未写入，<code>-Type radar</code> 是"名义支持"（回读对、渲染成柱形）。建一条图表约 12–14 秒，别在试错里反复重画。</p></div>
+
+  <div class="callout warn"><p><strong>第二条必须标红的限制：落盘可能是密文。</strong>本机的透明加密会让 <code>save</code> 与 <code>export</code> 写出的文件在别人机器上打不开。<code>export -Format pdf</code> 返回 <code>encrypted:true</code> 时，先解密再发人（本机用 <code>decrypt-office-pdf</code> / FastDycrypt 那一套）。<code>render</code> 与 <code>export png/jpg</code> 走 helper 自己写盘，是明文，可以直接看、直接插图。</p></div>
+
+  <h3 id="ppt-ways">三种建稿方式</h3>
+  <p>先判断你手上是什么：没有稿 → 从零建；有稿且要改 → 改现成稿；有稿但必须长成公司的样子 → 套模板。三种路径的命令不一样，别混着来。</p>
+
+  <h4>① 从零：<code>theme</code> + 预设版式</h4>
+  <p><strong>用户会这么说：</strong>「帮我从零做一份 12 页的年度汇报，蓝白配色，封面要有标题和日期，正文多用卡片和图表。」</p>
+  <p>动作顺序是：一次定主题（省掉后面每页调色）→ 逐档加页（封面、目录、章节、内容、结束）→ 用 <code>text -Items</code> 批量填字 → <code>render -Overview</code> 看全稿。主题 JSON 长这样（字段可选，缺的取默认值）：</p>
+  <pre class="code"><code>{
+  "primary": "#1F4E79", "accent": "#C00000",
+  "title": "#1F1F1F", "text": "#333333", "muted": "#8C8C8C",
+  "font": "微软雅黑", "titleFont": "微软雅黑",
+  "footer": "XX设计院 · 2026", "pageNumber": true, "skipFooterOnCover": true
+}</code></pre>
+  <pre class="code"><code># 1) 定主题：之后每张新页自动跟随
+ppt theme   -Doc 汇报.pptx -Set theme.json
+
+# 2) 打开（路径不存在＝新建一份空稿并保存）
+ppt open    -Doc 汇报.pptx -Show
+
+# 3) 封面 → 目录 → 章节 → 内容 → 结束
+ppt slide   -Doc 汇报.pptx -Action add -Preset title   -Title "2026 年度工作汇报"
+ppt slide   -Doc 汇报.pptx -Action add -Preset bullets -Items 提纲.json
+ppt slide   -Doc 汇报.pptx -Action add -Preset section -Title "一、流域概况" -Number 01
+ppt slide   -Doc 汇报.pptx -Action add -Preset cards   -Items cards.json
+ppt slide   -Doc 汇报.pptx -Action add -Preset stats   -Items stats.json
+ppt slide   -Doc 汇报.pptx -Action add -Preset end     -Title "谢谢聆听"
+
+# 4) 60 秒看完全稿（每 6 页拼一张，带页码）
+ppt render  -Doc 汇报.pptx -Overview -Out shots</code></pre>
+  <p>八档成品版式的数据都走 <code>-Items</code>：<code>cards</code> 要 <code>{"title":…,"cards":[{"head","text","value"}]}</code>，<code>stats</code> 要 <code>{"title":…,"stats":[{"value","unit","label"}]}</code>，<code>timeline</code> 要 <code>{"title":…,"steps":[{"when","head","text"}]}</code>，<code>compare</code> 要 <code>{"title":…,"left":{"head","points"},"right":{…}}</code>。逐档字段契约与限制见 <code>reference/ppt-presets.md</code>；记三条速记就够：中文只放 JSON 文件、<code>overflowWarnings</code> 非空就别交、标题也可以写在命令行的 <code>-Title</code>。</p>
+
+  <figure class="shot">
+    <img data-img="ppt-2" alt="一张成品内容页：标题、色杠、卡片、页脚与「n / N」页码">
+    <figcaption>上图：<code>cards</code> 档成品页。标题 28pt、正文 14pt、色杠 + 细线、页脚和「n / N」页码都是版式自带的；放不下会先自动降一档字号并记进 <code>fontSizeDrops</code>，降到底才报 <code>overflowWarnings</code>。</figcaption>
+  </figure>
+
+  <h4>② 改现成稿：<code>text</code> 精改 + <code>replace</code> 扫全稿</h4>
+  <p><strong>用户会这么说：</strong>「第 4 页标题改成『投资估算』，第 7 页那个数字改成 1520；另外全文的 2024 都换成 2025。」</p>
+  <p>单个形状改字用 <code>text</code>，散落在几十页的同一个词用 <code>replace</code>——不要拿 <code>text</code> 一页页敲。形状名从 <code>read</code> 里拿，预设页的形状已经命名成 <code>title</code>/<code>body</code>/<code>left</code>/<code>right</code> 这些。</p>
+  <pre class="code"><code>ppt read    -Doc 稿.pptx -From 3 -Count 5          # 拿到形状名
+ppt text    -Doc 稿.pptx -Items 改字.json            # 带 expect 锚校验，整批原子
+
+# 先只看清单：changed 就是"会改几处"，不落盘不写快照
+ppt replace -Doc 稿.pptx -Find "2024" -Replace "2025" -DryRun
+ppt replace -Doc 稿.pptx -Find "2024" -Replace "2025"
+
+ppt render  -Doc 稿.pptx -From 4 -To 4 -Out shots   # 只渲改动页核对</code></pre>
+  <pre class="code"><code>{"items":[
+  {"slide":4,"shape":"title","expect":"投资","text":"投资估算"},
+  {"slide":7,"shape":"备注","text":"集水面积 1520 平方公里"}
+]}</code></pre>
+  <p><code>replace</code> 的返回要会读：<code>scanned</code>（扫了多少页/形状/组合/表格/备注/页脚）、<code>changed</code>、<code>hits[]</code>（每处 before→after）、<code>skipped[]</code>（带原因）、<code>preSnapshot</code>。被跳过的两类是正常的：<code>cross-paragraph</code> 表示匹配跨了段落（替换会把两段并成一段，宁可不改），<code>unverified-span</code> 表示写入前回读到的不是原文字（多半是用户同时手改了）。改坏了就 <code>restore -Since prereplace</code>，一批整退。</p>
+
+  <h4>③ 套公司模板：<code>master rebase</code> + 页脚</h4>
+  <p><strong>用户会这么说：</strong>「用院里的模板把这份稿套一下，页脚统一成『XX设计院 · 2026』，正文页都用『仅标题』版式。」</p>
+  <pre class="code"><code>ppt master -Doc 外单位稿.pptx                                  # list：先看设计和版式清单
+ppt master -Doc 外单位稿.pptx -Action rebase \
+           -Path 我们的模板.pptx -Out 套好模板.pptx -Layout 6
+ppt master -Doc 套好模板.pptx -Action footer -Text "XX设计院 · 2026" -SkipCover
+ppt master -Doc 套好模板.pptx -Action layout -Layout 6 -Slides "2-9"
+ppt render -Doc 套好模板.pptx -Overview -Out shots</code></pre>
+  <p>三个要点：<strong>方向别反</strong>（把内容页搬进模板稿，内容才继承模板的母版；往空白稿里粘只会丢设计，<code>rebase</code> 走的就是正确方向、源稿不动）；<strong><code>-Layout</code> 只认 1..11 旧常量</strong>（传新版式对象在 WPS 里静默不生效）；<strong>页脚要写纯文字</strong>，别开页码占位符（WPS 12 每页都显示 "1"）。模板与源稿页尺寸不一致时 <code>rebase</code> 会给 <code>warning</code>，大页塞小页会溢出。</p>
+
+  <h3 id="ppt-scenarios">三个典型场景</h3>
+
+  <h4>场景 A：半小时做一份 10 页汇报稿</h4>
+  <p><span class="pill">10 页</span> <span class="pill">约 15–25 分钟</span> <span class="pill">命令数 ~20</span></p>
+  <p><strong>用户话术：</strong>「半小时后要汇报，帮我做一份 10 页的稿：封面、目录、三章内容、一页对比、一页总结、结束页，要能改数的那种图表。」</p>
+  <ol class="steps">
+    <li><strong>定主题</strong>：<code>theme -Set theme.json</code>，一次把颜色、字体、页脚定死，后面不再逐页调。</li>
+    <li><strong>铺骨架</strong>：<code>slide -Preset title</code> → <code>bullets</code>（目录）→ 三个 <code>section</code> + 各章 1–2 页 <code>cards</code>/<code>stats</code> → <code>compare</code>（对比）→ <code>summary</code>（总结）→ <code>end</code>。每页一条命令，数据走 JSON。</li>
+    <li><strong>填内容</strong>：<code>text -Items</code> 批量改标题与要点（带 <code>expect</code>），表格用 <code>table -Data</code>，图用 <code>image</code>。</li>
+    <li><strong>放图表</strong>：先确认窗口开着（<code>open -Show</code>），再 <code>chart -Data 数据.json -Type column</code>；建完立刻 <code>render</code> 那一页看字号和位置。</li>
+    <li><strong>核对全稿</strong>：<code>render -Overview</code> 逐张看，可疑页再用 <code>render -From N -To M</code> 放大。</li>
+    <li><strong>过门禁</strong>：<code>check -MinSeverity blocker</code>，有 blocker 才必须改；成品版式的页码与图注会误报，用 <code>-Config</code> 抑制。</li>
+    <li><strong>交付</strong>：<code>export -Format pdf -Out 稿.pdf</code>，返回 <code>encrypted:true</code> 就先解密；再 <code>save</code> → <code>close -Save</code> → <code>finish</code>。</li>
+  </ol>
+  <p><strong>注意点：</strong><code>chart</code> 一条 12–14 秒，别反复试第三种写法（WPS 的硬约束就那五条）；<code>render</code> 约 355 ms/页，设计阶段只渲总览，收尾再逐页确认；成品页的 <code>pagenum</code> 与 10pt 图注会被 <code>check</code> 报 major，这是判据问题不是缺陷。</p>
+
+  <h4>场景 B：给 80 页现成稿批量换 logo / 改称呼 / 改页脚</h4>
+  <p><span class="pill">80 页</span> <span class="pill">只读侦察优先</span> <span class="pill">先快照</span></p>
+  <p><strong>用户话术：</strong>「这份 80 页的稿是去年的，logo 换成新的，全文『XX院』改成『XX集团』，页脚也一起换。」</p>
+  <ol class="steps">
+    <li><strong>打底</strong>：<code>snapshot -Tag before</code>（PPT 没有撤销栈，这是唯一后悔药）。</li>
+    <li><strong>换 logo</strong>：<code>picture -Action list</code> 看清页/形状/几何/是否链接/是否在组合里 → <code>picture -Action replace -New 新logo.png -DryRun</code> → 按 <code>-Match "size:56x57"</code> 或 <code>-Ids</code> 真跑。组合内的图会进 <code>skipped</code>，要换得先在 WPS 里移出组合。</li>
+    <li><strong>改称呼</strong>：<code>replace -Find "XX院" -Replace "XX集团" -DryRun</code> 先出清单，确认后去掉 <code>-DryRun</code>；它一次覆盖正文、组合、表格、备注、页脚。</li>
+    <li><strong>改页脚</strong>：先 <code>master -Action footer -Clear</code> 全清（旧页码、页脚、日期），再 <code>master -Action footer -Text "XX集团 · 2026" -SkipCover</code> 写新的（<code>-PageNum</code> 不要开）。母版层面要改的措辞用 <code>replace -Scope master</code>，改完全稿 <code>render -Overview</code>——母版一处改动会出现在每一页。</li>
+    <li><strong>对账</strong>：<code>diff -Since before</code> 看改了哪些页哪些形状，<code>render -Overview</code> 目检，<code>check</code> 过门禁，最后 <code>save</code>。</li>
+  </ol>
+  <p><strong>注意点：</strong><code>replace</code> 的 <code>changed:0</code> 不等于"没有这个词"，依次查 <code>-Case</code>（默认忽略大小写）、<code>-Scope</code>（母版/备注/页脚是否在范围）、全角半角、<code>-Slides</code> 是否限窄了；<code>-DryRun</code> 不落盘不写快照，给人看清单就用它。</p>
+
+  <h4>场景 C：拆成多册 / 多稿合并</h4>
+  <p><span class="pill">split</span> <span class="pill">merge</span> <span class="pill">区间必须连续</span></p>
+  <p><strong>用户话术：</strong>「把这份 80 页的总报告拆成 5 个分册发各处；再把三个县报上来的稿合成一本汇总。」</p>
+  <pre class="code"><code># 拆：五个分册，区间从 1 起连续覆盖全稿（有空隙直接报错）
+ppt split -Doc 总报告.pptx -Chunks "1-16,17-32,33-48,49-64,65-80" \
+          -Out 分册\ -Prefix 分册 -DryRun
+ppt split -Doc 总报告.pptx -Chunks "1-16,17-32,33-48,49-64,65-80" \
+          -Out 分册\ -Prefix 分册
+
+# 合：三份县稿追加到汇总稿末尾，或插到第 1 页之后
+ppt merge -Doc 汇总.pptx -Sources "a县.pptx,b县.pptx,c县.pptx"
+ppt merge -Doc 汇总.pptx -Sources a.pptx -After 1</code></pre>
+  <ol class="steps">
+    <li><strong>先 DryRun</strong>：<code>split -DryRun</code> 看页面计划，确认区间覆盖 1..N 且无缺口、无重叠。</li>
+    <li><strong>真拆</strong>：源稿不动，每个区间存成 <code>&lt;前缀&gt;-part01.pptx</code> 这样的独立稿；设计、版式、备注母版全部保留（不是跨稿粘贴，所以不会丢母版）。</li>
+    <li><strong>再合</strong>：<code>merge</code> 把来源稿的页插进目标稿，返回 <code>from/to</code> 页码范围——撤销就是删这段再保存。</li>
+    <li><strong>统一外观</strong>：合出来的稿每页保留原版式，外观可能花；要统一跑 <code>theme -Apply</code>，交付前 <code>check</code>。</li>
+  </ol>
+  <p><strong>注意点：</strong>页尺寸是"每份文稿"的属性——合并时新页按目标稿尺寸摆放，源稿与目标稿尺寸不同要留神溢出；<code>split</code> 不能靠跨稿粘贴实现（粘贴不带设计），这一点已经内置处理，不用你操心。另外别用 <code>Slides.InsertFromFile</code> 那类老写法，本机实测会把目标稿清成 0 页。</p>
+
+  <h3 id="ppt-limits">限制与注意</h3>
+
+  <div class="callout warn"><p><strong>PPT 侧是直写：没有修订层，也没有撤销栈。</strong>Word 的改动是修订、能逐条接受/拒绝；PPT 改完就是改完了——外部 COM 写入不进 WPS 的撤销栈，用户按 <kbd class="kbd">Ctrl+Z</kbd> 也退不回来。所以纪律只有一条：<b>批量改之前 <code>snapshot</code>，改之后 <code>diff</code> 对账 + <code>render</code> 目检</b>。<code>restore</code> 是文本级回滚，版式与新增形状不还原。</p></div>
+
+  <div class="cards cols-2">
+    <div class="card"><div class="card-ico">📉</div><h4>图表不是"随便画"</h4><p><code>chart</code> 必须有窗口、只收字面值、最多 3 系列、<code>radar</code> 名义支持；<code>SetSourceData</code> 被拒，点数靠增删内嵌工作表行来对齐。要"读者能改数"就用它；只要一张图好看、不要交互，用 <code>canvas</code>/<code>grid</code> 的形状绘制图表（<code>scatter</code> 还带拟合线与 R²）。</p></div>
+    <div class="card"><div class="card-ico">🩹</div><h4>页面药丸是内容，不是窗口状态</h4><p><code>hint -SlideMark</code> 贴的「〔AI接管中〕」是逐页形状：默认<b>不贴</b>（<code>hint</code> 零改动）；用户自己按 <kbd class="kbd">Ctrl+S</kbd> 会把它存进文件，所以 <code>save</code>/<code>export</code> 落盘前自动剥离、写完补回；万一被存进去，下一条命令自动修复并返回 <code>badgeRepaired:true</code>。收尾必须 <code>finish</code>/<code>hint -Clear</code> 清干净。</p></div>
+    <div class="card"><div class="card-ico">🏷️</div><h4>标题标记只在任务栏可见</h4><p>WPS 12 的标签页是自绘的，<code>SetWindowText</code> 写的「〔AI接管中〕」只在任务栏 / Alt+Tab 看得见，标签页上看不到；COM 的 <code>ActiveWindow.Caption</code> 只读，返回里 <code>captionSupported:false</code> 说的就是这个，不是没打上。<code>hint -Clear</code>/<code>finish</code>/<code>close</code> 会停用。</p></div>
+    <div class="card"><div class="card-ico">🖼️</div><h4>裁切与套图有顺序</h4><p><code>crop</code> 内部已把比例换算成点并保证"先定框 → 写裁切 → 只调 Left/Top"；<b>裁完不要再改 <code>Width/Height</code></b>（WPS 会把裁切洗掉，渲染变回拉伸）。<code>boxActual</code> 与请求框可能差几十点属 WPS 重排，<b>永远 <code>render</code> 目检</b>；图不能裁时用 <code>-Fit contain</code>。</p></div>
+    <div class="card"><div class="card-ico">🧱</div><h4>SmartArt 与动画只到"写进去"</h4><p>本机 WPS 12.1 的 <code>SmartArt.AllNodes</code> 全部 <code>E_FAIL</code>：能建图形，节点文字写不进（返回 <code>nodes:0</code>）。要可控框图用 <code>shape -Name</code> + <code>connect</code>。<code>anim</code> 同理，只能证明写入与入队，不能证明放映真播——交付前 F5 人工看一眼；返回 <code>unsupported:true</code> 时要如实说"没设上"。</p></div>
+    <div class="card"><div class="card-ico">📦</div><h4>主题存在本机文件里</h4><p>WPS 拒绝 <code>Presentation.Tags</code>，主题写不进 pptx，只能存 <code>%LOCALAPPDATA%\wps-office-cooperate\ppt-themes\&lt;hash&gt;.json</code>。换机器/换账号要把这份 JSON 一起带走再 <code>theme -Set</code>，否则新页回到内置默认配色。</p></div>
+  </div>
+
+  <h4>另外五条要知道的</h4>
+  <ul>
+    <li><strong>一份文档只走一条通道。</strong>要么全程用本 skill 在 WPS 里改，要么整份交给离线工具（例如 <code>pptx-generator</code> / python-pptx）另生成一份。<b>不要一边在这里改、一边用离线库覆盖同一个文件</b>——WPS 里的那份会被磁盘副本替换，改动当场分叉；装了 <code>office_*</code> 插件时也选一个用到底，别交替（会各开实例）。</li>
+    <li><strong>母版是"一处改、全稿变"。</strong>改母版措辞必须显式 <code>-Scope master</code>，改完跑全稿 <code>render -Overview</code>；换版式（<code>master -Action layout</code>）会重排占位符，形状变少的页会进 <code>warnings</code>，那正是内容可能掉的地方。</li>
+    <li><strong><code>check</code> / <code>audit</code> 是线索不是审美。</strong><code>check</code> 的 <code>pagenum</code> 规则按页码占位符判，成品版式用的是普通文本框，每页都会报；<code>gallery</code> 图注 10pt 会被 <code>fontsize</code> 报。<code>audit</code> 对人工老稿误报更高（整幅背景块报重叠、矩形标题报无标题页、页面 logo 报图过小）。用 <code>-Config</code> 抑制并单列 <code>suppressed</code>，别按条数硬改。</li>
+    <li><strong>查不出"缺字体"。</strong>WPS 打开时就把不存在的字体替换成已装的，我们读到的是替换后的名字。要交付给别人的机器，请在有目标字体的机器上打开看一眼——这条限制会作为 <code>limits</code> 字段随 <code>check</code> 结果返回。</li>
+    <li><strong>PPT 里没有公式。</strong>WPS 演示不接受公式（既不能新建公式对象，也不能把 Word 的公式直接贴进来）。要在幻灯片上展示公式，就把它做成图片（<code>picture</code> 插入、按框缩放），或者用 <code>text</code> 写成纯文本；对用户说明时别承诺"帮你插公式"。</li>
+  </ul>
+
+  <h3 id="ppt-troubleshoot">排障 5 条</h3>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>现象</th><th>多半是什么</th><th>怎么办</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>DOC_CLOSED</code> / <code>NOT_OPEN</code></td>
+          <td>用户自己把稿关了，或 <code>-Doc</code> 路径与实际不符</td>
+          <td>先 <code>status</code> 核对路径；协作中被关闭<b>不要静默重开</b>，先问用户。用户想继续就直接 <code>open -Doc &lt;同一路径&gt;</code>（会刷新标记）。</td>
+        </tr>
+        <tr>
+          <td><code>render</code> 失败，或裁切后尺寸差几十点</td>
+          <td>剪贴板被弹窗占用，或 WPS 对裁切重排了框</td>
+          <td>关掉对话框重试；<code>crop</code> 的 <code>boxActual</code> 偏差属正常重排，以 <code>render</code> 目检为准；要精确比例用 <code>-Fit contain</code>。</td>
+        </tr>
+        <tr>
+          <td><code>chart</code> 报 <code>NO_WINDOW</code>，或画出来是柱形</td>
+          <td>稿子没有可见窗口；或选了 <code>-Type radar</code></td>
+          <td>先 <code>open -Show</code> 再建图；<code>radar</code> 在 WPS 是名义支持，换 <code>column</code>/<code>line</code>；确认数据是字面值、系列不超过 3 个。</td>
+        </tr>
+        <tr>
+          <td><code>check</code> 一片红，但看着没问题</td>
+          <td>成品版式的普通文本框页码、10pt 图注、设计用的背景块</td>
+          <td>用 <code>-Config '{"suppress":[{"rule":"pagenum"}],"bodyMin":12}'</code> 抑制，被抑制项会列在 <code>suppressed</code> 而不是消失；结论以 <code>render</code> 为准。</td>
+        </tr>
+        <tr>
+          <td>导出的 PDF 打不开 / 是乱码</td>
+          <td>落盘被透明加密（返回 <code>encrypted:true</code>）</td>
+          <td>发人前先解密（本机 FastDycrypt / <code>decrypt-office-pdf</code>）；要明文图就用 <code>export -Format png</code>（走 helper 写盘）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>关于"慢"：<code>open</code> 冷启动约 17 秒，之后每条命令 0.5–1.2 秒；<code>chart</code> 一条 12–14 秒；<code>render</code> 约 355 ms/页；<code>check</code> 全规则约 1 秒。省时间的做法是把同一批动作放进一轮、设计阶段只渲 <code>-Overview</code>、别频繁 <code>close</code> 又重开。</p>
+
+  <h3 id="ppt-wrapup">收尾</h3>
+  <p>一次 PPT 协作的标准收尾就五步。顺序别乱：先撤标记，再目检，再门禁，最后保存和关闭。</p>
+  <pre class="code"><code>ppt hint    -Doc 稿.pptx -Clear                 # 撤掉页面药丸与标题标记
+ppt render  -Doc 稿.pptx -Overview -Out shots    # 最后一轮全稿目检
+ppt check   -Doc 稿.pptx -MinSeverity blocker -ExitCode
+ppt save    -Doc 稿.pptx                        # 有改动才真正落盘
+ppt close   -Doc 稿.pptx -Save                  # 最后一份时退出实例
+ppt finish  -Note "10 页汇报稿已交付"</code></pre>
+  <ul>
+    <li><strong><code>finish</code> 不碰文稿内容</strong>，只发完成信号（托盘气泡 + 提示音）；<code>close</code> 会回报剩余进程数（<code>processes</code>）与文档数（<code>documentsLeft</code>），有异常就顺手清一下只留无窗口实例。</li>
+    <li><strong>标记要清干净。</strong><code>finish</code> / <code>close</code> / <code>hint -Clear</code> 都会撤标记；万一 AI 中途静默超过 120 秒，租约到期也会自动还原（只清显示、不清意图，回来发命令会自动补标）。</li>
+    <li><strong>落盘后可能变密文。</strong>保存的 pptx 一般能打开，但导出的 PDF 在本机常是密文——返回里看到 <code>encrypted:true</code>，就在交付说明里写一句"发人前先解密"，别让同事收到打不开的文件还以为是你发错了。</li>
+    <li><strong>留一句交接。</strong><code>finish -Note</code> 里写清这轮做了什么（建了哪几页、换了哪些词、导出到哪），用户下次打开就知道看哪里；需要逐条说明时把 <code>diff</code> 的结果和 <code>check</code> 的 <code>verdict</code> 一起给。</li>
+  </ul>
+</section>
