@@ -58,9 +58,19 @@ function Invoke-Child {
     if (-not $WorkDir) { $WorkDir = $Root }
     Push-Location -LiteralPath $WorkDir
     try {
-        $output = & $FilePath @Arguments 2>&1 | Out-String
-        $code = $LASTEXITCODE
-        if ($null -eq $code) { $code = 0 }
+        # PS 5.1 turns native stderr into a terminating error under EAP=Stop when 2>&1 is
+        # used, so a python traceback surfaced as just its first line and hid the failing
+        # script and exit code. Keep Continue while capturing so Code/Output stay real.
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $output = & $FilePath @Arguments 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            if ($null -eq $code) { $code = 0 }
+        }
+        finally {
+            $ErrorActionPreference = $savedEap
+        }
     }
     finally {
         Pop-Location

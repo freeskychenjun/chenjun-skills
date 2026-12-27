@@ -284,6 +284,11 @@ def main(argv=None):
     with open(os.path.join(out, "v142-meta.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, ensure_ascii=True, indent=2)
 
+    # stdout is cp1252 on an English Windows runner: never die printing the CJK font names.
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except Exception:
+        pass
     print("deck:   " + deck)
     print("pages:  %d (%.0f x %.0f pt)" % (PAGES, PAGE_W, PAGE_H))
     print("title:  %s (%s / %s, bold, #%s, %.0f pt)"
