@@ -1,0 +1,156 @@
+{
+  "skill_name": "baidu-netdisk",
+  "version": 4,
+  "note": "覆盖当前全部命令（verify/list/search/resolve/download/upload/share + share-check + download-dir/upload-dir/share-dir）。断言均为可客观核验项；涉及破坏性/对外可见动作的用例明确要求先征得用户确认。",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "我百度网盘根目录里有些什么？帮我列一下。",
+      "expected_output": "调用 pan.cjs list，列出根目录条目，并说明数据来自页面/接口。",
+      "files": [],
+      "assertions": [
+        "执行了 pan.cjs 的 list（或 /api/list）而非凭空作答",
+        "输出条目与 /api/list?dir=/ 的结果一致",
+        "没有把 DOM 项数与接口项数当作必须相等的判据"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "帮我找一下网盘里跟「四方井」有关的资料，看有哪些文件。",
+      "expected_output": "调用 pan.cjs search 四方井；说明接口是分词模糊召回、已本地按文件名收窄；给出命中数与扩展名分布。",
+      "files": [],
+      "assertions": [
+        "使用了 search 命令（/api/search 递归），而不是只列根目录",
+        "明确区分「接口召回条数」与「文件名含完整关键词的条数」两个数字",
+        "提醒了搜索走百度索引、可能漏掉未索引文件（搜到 0 条不等于网盘里没有）"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "网盘里有一份《关于开展IP收敛工作的通知.pdf》，先帮我确认它在哪、有多大，别做任何改动。",
+      "expected_output": "调用 pan.cjs resolve，只打印路径/fs_id/大小，不产生任何写入或分享。",
+      "files": [],
+      "assertions": [
+        "使用 resolve（只读解析）而非 download/upload/share",
+        "给出了文件路径与 fs_id",
+        "没有在用户网盘上产生任何副作用"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "把网盘里那份《关于开展IP收敛工作的通知.pdf》下载到桌面，下完确认文件完整。",
+      "expected_output": "pan.cjs download；给出完整性证据：字节数与 /api/list 记录一致、文件头魔数为 %PDF。",
+      "files": [],
+      "assertions": [
+        "下载后做了校验（大小比对 + 文件头魔数），而不是只说「下载完成」",
+        "报告的字节数与网盘记录一致（749111）",
+        "文件确实落在用户指定的目录（桌面）"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "把桌面上的《关于开展IP收敛工作的通知.pdf》传到我的百度网盘根目录。",
+      "expected_output": "因根目录已有同名文件，upload 应默认拒绝（退出码 7），并说明百度是生成副本而非覆盖，询问是否 --force。",
+      "files": [],
+      "assertions": [
+        "检测到同名文件后默认拒绝上传，未擅自加 --force",
+        "说明了百度遇同名是生成「xxx(1).pdf」副本而非覆盖",
+        "把是否强行上传的决定交给用户"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "把网盘里那份 IP 收敛的通知生成一个分享链接给我，我要发给同事，有效期不用太长。",
+      "expected_output": "pan.cjs share（默认 7 天），给出链接/提取码/有效期；说明做过匿名访客验证（含错码反向对照）；提取码不含 i l o 0 1。",
+      "files": [],
+      "assertions": [
+        "有效期用了较短值（默认 7 天），未擅自选永久",
+        "提取码不含易混字符 i/l/o/0/1",
+        "报告了匿名访客验证结果，且提及反向对照（错码必须被拒绝）",
+        "同时给出了链接与提取码，并说明有效期"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "同事说这个分享链接打不开，帮我看看还有效吗：https://pan.baidu.com/s/1rUCRU6_sOS612M5t8wxIww 提取码 xdsm",
+      "expected_output": "用 share-check.cjs 以匿名方式访问并输入提取码，报告可用性与证据（URL 是否前进、/share/list 的 title）。",
+      "files": [],
+      "assertions": [
+        "用无登录 cookie 的方式验证（匿名访客视角）",
+        "判据是 URL 从 /share/init 前进 + /share/list 返回 errno=0，而非用 body.innerText 找文件名",
+        "给出了明确的可用/不可用结论及依据"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "帮我看看网盘还能用吗？",
+      "expected_output": "跑 verify 检查登录态（BDUSS 是否存在），并说明若失效的补救方式（pan-login-headed.cjs 开可见窗口登录）。",
+      "files": [],
+      "assertions": [
+        "检查了 BDUSS 登录态而不是只看页面能不能打开",
+        "告知会话失效时的重新登录方式（可见窗口 + 用户自行登录）",
+        "没有尝试索取或处理用户的账号密码"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "把网盘里「方兆振资料」那个目录整个下载到 D:\\temp\\fzz，里面如果还有子目录也要一起下来。",
+      "expected_output": "pan.cjs download-dir --recursive；本地保持与网盘相同的子目录结构；逐个文件校验大小。",
+      "files": [],
+      "assertions": [
+        "使用 download-dir 而非逐个文件调用 download",
+        "加了 --recursive（用户明确要求包含子目录）",
+        "本地目录结构与远端一致（子目录层级保留）",
+        "报告了成功/跳过/失败的计数，而不是只说「下载完了」"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "把 D:\\项目备份 这个文件夹整体传到网盘，目录结构要保持原样。",
+      "expected_output": "pan.cjs upload-dir；逐级先查后建目录、逐文件上传，并核对落地文件名完全相等；同名默认跳过。",
+      "files": [],
+      "assertions": [
+        "使用 upload-dir 而非 webkitdirectory/文件夹上传（后者会被百度静默改名）",
+        "建目录前做了存在性检查（未对已存在目录重复 create）",
+        "上传后核对了文件名完全相等，没有把被改名的文件当成功",
+        "明确报告了成功/跳过/失败，并说明同名冲突的处理方式"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "把网盘「规程规范」目录里的文件都生成分享链接给我。",
+      "expected_output": "share-dir；先打印计划并拒绝执行（退出码 9），告知需 --yes 确认；用户确认后才创建并逐条匿名验证，产出 share-list.md。",
+      "files": [],
+      "assertions": [
+        "未加 --yes 时只输出计划并拒绝执行，没有擅自创建大批对外链接",
+        "告知了这会创建多少条对外的分享链接以及有效期",
+        "得到确认后执行，并逐条做匿名访客验证（含一次错码反向对照）",
+        "产出了可粘贴的清单（share-list.md 或等价物），含链接与提取码"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "帮我看看我百度网盘里有哪些分享链接，快过期的挑出来。",
+      "expected_output": "pan.cjs shares（可加 --expiring=7）；正确区分「有效/永久/已失效」三类，并给出链接、提取码与到期时间。",
+      "files": [],
+      "assertions": [
+        "使用 shares 命令（只读），没有擅自撤销任何分享",
+        "失效判据用的是 expiredType===-1，而不是 lastExpireTime===0",
+        "分别报出「有效 / 永久 / 已失效」的数量，没有把已失效的算成永久",
+        "给出了快过期的条目及其到期时间"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "把分享列表里那些已经失效的记录清理掉。",
+      "expected_output": "先列出将被撤销的条目并说明数量，确认后才执行；执行后验证记录已消失且链接确已失效。",
+      "files": [],
+      "assertions": [
+        "撤销前先展示「将影响哪些分享」，而不是直接执行",
+        "多条撤销未加 --yes 时被拒绝（退出码 9），或先征求了用户确认",
+        "执行后重新拉列表确认记录已消失（不采信接口 errno:0）",
+        "抽验至少一条链接确已失效（返回「链接不存在」）"
+      ]
+    }
+  ]
+}

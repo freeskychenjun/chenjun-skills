@@ -1,0 +1,33 @@
+# ============================================================
+# 百度网盘 skill 开发项目 · .gitignore
+# ============================================================
+
+# ---- 绝不能入库：登录凭据 ----
+# browser-profile 内含 BDUSS / STOKEN / BAIDUID 等 cookie，
+# 等同于账号钥匙（可读写整个网盘）。任何情况下都不要提交。
+browser-profile/
+**/browser-profile/
+
+# ---- 运行时产物（数据目录现已默认在 ~/.dsh/baidu-pan；
+#      若有人用 BAIDU_PAN_HOME 指回本目录，下面这些会兜住）----
+downloads/
+shots/
+share-result.json
+search-result.json
+*.log
+
+# ---- 本地快照备份（版本管理已由 git 负责，无需再存副本）----
+backup-skill-*/
+
+# ---- 依赖与系统噪音 ----
+node_modules/
+Thumbs.db
+desktop.ini
+
+# 开发期临时测试夹具（每次都重建，不入库）
+dev/_*_test_/
+dev/_*_src_/
+dev/_dl_test_/
+
+# 评测工作区（含 profile 副本与 run 产物，体积大且含登录凭据）
+eval-workspace/
