@@ -8,12 +8,24 @@
 browser-profile/
 **/browser-profile/
 
-# ---- 运行时产物（数据目录现已默认在 ~/.dsh/baidu-pan；
+# ---- 运行时产物（数据目录默认在 ~/.dsh/baidu-pan；
 #      若有人用 BAIDU_PAN_HOME 指回本目录，下面这些会兜住）----
 downloads/
 shots/
+confirmation-plans/
+download-ledger.json
+upload-ledger.json
+shares.json
 share-result.json
+share-results.json
+share-ledger.json
+share-cancel.json
+share-list.json
+share-list.md
 search-result.json
+search-dir-result.json
+*.part
+*.cli-lock
 *.log
 
 # ---- 本地快照备份（版本管理已由 git 负责，无需再存副本）----
