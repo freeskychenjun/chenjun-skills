@@ -1,7 +1,7 @@
 // 开发期清理：删除我在测试中创建的远端目录。
 // ⚠️ 安全设计：白名单**硬匹配**——路径必须与下面 ALLOW 列表逐字相等才删，
 //    绝不做前缀/通配匹配（避免误删用户真实文件）。执行前后都打印核对。
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const log = (m) => console.log('[cl] ' + m);

@@ -1,5 +1,5 @@
 // 只读：对比「已过期」与「正常」分享记录的字段差异，找出可靠的失效判据
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const log = (m) => console.log('[ex] ' + m);

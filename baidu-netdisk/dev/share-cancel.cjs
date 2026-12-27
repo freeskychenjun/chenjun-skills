@@ -1,6 +1,6 @@
 // 开发期专用：撤销分享（会读取 share-list.json 里的 shareid，或由参数指定）
 // ⚠️ 这是清理我自己的测试产物用的，不属于 skill 的能力（skill 刻意不含删除/撤销命令）
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path'); const fs = require('fs');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const log = (m) => console.log('[cx] ' + m);

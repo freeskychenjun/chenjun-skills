@@ -1,5 +1,5 @@
 // 只写一处：验证用 /api/create?isdir=1 建目录是否可用（含多级）
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const log = (m) => console.log('[mk] ' + m);

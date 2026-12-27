@@ -1,6 +1,6 @@
 // 只读：打印远端目录树（含大小），用于校验批量操作结果
 // 用法: node tree.cjs <远端目录> [最大深度]
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const PROFILE = path.join(os.homedir(), '.dsh', 'baidu-pan', 'browser-profile');

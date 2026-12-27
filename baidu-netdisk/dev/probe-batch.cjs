@@ -2,7 +2,7 @@
 // 1) 递归列举目录树（靠 /api/list?dir= 逐层走）
 // 2) 找一个小目录作为 download-dir 的实测目标
 // 3) 确认上传用的 4 个 input[type=file] 及 webkitdirectory 属性
-const { chromium } = require('../skill/scripts/lib/pw.cjs');
+const { chromium } = require('../scripts/lib/pw.cjs');
 const os = require('os'); const path = require('path');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 const log = (m) => console.log('[rc] ' + m);
