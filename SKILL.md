@@ -28,7 +28,7 @@ description: 把一份成果（方案、统计、调研、图册、少量计算�
    ```
    python scripts/ship_report.py --spec views.json --payload payload.json --title 标题 --version 0.1 [--author 作者] --out dist
    ```
-    用规格模式时**跳过上面 3–5 步**（骨架、视图 HTML、业务 JS 都由 `gen_views.py` 生成到 `<out>/_spec/`）。示例：`examples/spec/`（5 视图 10 块、0 行业务代码、端到端 ~8 s）。需要逐站抽屉、双网格自定义图这类手写交互时仍走 3–5 步，两者可混用（`raw` 块里放原样 HTML/JS）。生成期校验要点：`notes.html` 只放排版标签白名单（禁 `on*`、`style`）；`calc` 公式只允许 `+ - * / ( )`、数字和 `inputs` 的 id（禁 `^`、函数调用）；所有文本禁 `</script` 与 `<!--`；`map.points` 的经纬度必须在范围内。
+    用规格模式时**跳过上面 3–5 步**（骨架、视图 HTML、业务 JS 都由 `gen_views.py` 生成到 `<out>/_spec/`）。示例：`examples/spec/`（5 视图 10 块、0 行业务代码、端到端 ~8 s）。需要逐站抽屉、双网格自定义图这类手写交互时仍走 3–5 步，两者可混用（`raw` 块里放原样 HTML/JS）。生成期校验要点：`notes.html` 只放排版标签白名单（禁 `on*`、`style`）；`calc` 公式只允许 `+ - * / ( )`、数字和 `inputs` 的 id（禁 `^`、函数调用）；所有文本禁 `</script` 与 `<!--`；`map.points` 的经纬度必须在范围内。数值块的小数位：不写 `digits` 时 KPI 按数据本身显示（整数不带小数位、小数不丢精度），表格默认 1 位；要固定就写 `digits`。
 7. **看拼图**：`shots/contact-sheet.jpg` 把全部上下文截图拼成一张（桌面 3 列、手机 6 列，带文件名标签）——**先看这一张**，需要细节再读单张。verify 已断言的东西（每个上下文里每个视图的画布尺寸/表格非空/触控 ≥44、横向溢出、外链、红卡、打印展开、抽屉内返回按钮与返回键、桌面深链）**不要再用眼睛复核**；它另外会把「KPI 溢出、图表全透明、图例压页头、文本被裁」列为 WARN，这些才是需要人看的。每次 verify 开头会清掉上一轮的截图与旧拼图，失败时不会拿旧图充数。
    没有视觉能力的 agent：不要跳过核对，用 playwright 读 DOM 做功能级自检（KPI 数量、表格行数、抽屉开关、标签数量）。
 8. **视觉核对与止损**：只看**阻断性问题**——空白/未渲染、文字重叠到不可读、内容被裁掉看不见、地图缩放明显不对。**美观类微调（颜色、间距、字号、图例位置、标签措辞）最多 2 轮**，每轮 = 改 → ship_report.py `--fast --use` → 看拼图；2 轮后仍不满意的点写进交付说明的"可继续优化项"直接交付。**交付前必须去掉 `--fast` 跑一次完整模式**（7 个上下文 + 无脚本）。
@@ -147,10 +147,10 @@ description: 把一份成果（方案、统计、调研、图册、少量计算�
 换数据只换数据块，代码不动：
 
 ```
-python scripts/build_single_html.py --update 旧.html --payload 新.json [--geo 新.geojson] --bump patch --out dist
+python scripts/build_single_html.py --update 旧.html --payload 新.json [--geo 新.geojson] --bump minor --out dist
 ```
 
-版本自动 +0.1（或 `--bump minor` 到下一主版本），日期更新，产出新文件名。**不要**为了更新数据重新生成视图代码。省略 `--geo` 时**继承旧文件的地理数据**（要清空就传一个空 FeatureCollection）；更新模式下 `--media`、`--title` 无效。更新完**重跑 check 与 verify**。
+版本次号自动 +1（`--bump minor`，默认：0.1 → 0.2；`--bump major` 到下一主版本：0.9 → 1.0；`patch` 是 `minor` 的旧名，仍可用），日期更新，产出新文件名。**不要**为了更新数据重新生成视图代码。省略 `--geo` 时**继承旧文件的地理数据**（要清空就传一个空 FeatureCollection）；更新模式下 `--media`、`--title` 无效。更新完**重跑 check 与 verify**。
 
 ## 钩子约定（verify 脚本与骨架依赖）
 
@@ -186,7 +186,7 @@ python scripts/build_single_html.py --update 旧.html --payload 新.json [--geo 
 | `scripts/gen_views.py` | `views.json` → `views.html` + `business.js` + `template.html`（生成期校验所有字段路径）；`--check` 只校验 | 标准库 |
 | `templates/blocks.js` | 视图块运行时（九种块的渲染/缩放/换肤），由 `gen_views.py` 内联进模板，**不要手改**（改它等于改所有规格产物） | 无 |
 | `scripts/build_single_html.py` | 组装 / `--update` 就地换数据 | 标准库 |
-| `scripts/check_single_html.py` | 静态自检，ERROR → 退出 1 | 标准库 |
+| `scripts/check_single_html.py` | 静态自检，ERROR → 退出 1。外壳规则（`hidden`、`#fallback`、`data-meta`、CSP、viewport）是骨架约定——**只适用于骨架产物**，自写模板会命中并给出提示 | 标准库 |
 | `scripts/verify_single_html.py` | 浏览器自动化验证（**确定性离线**：阻断 file: 以外的请求，内网也能跑），7 个上下文**并发** + 无脚本；条件等待代替固定 sleep；截图拼成 `contact-sheet.jpg` | playwright + 系统 Edge（`channel="msedge"`）；离线横幅断言等待很短，`tileerror` 触发的提示不要加延迟 |
 | `scripts/simplify_geojson.py` | DP 简化 + 坐标精度 | 标准库 |
 

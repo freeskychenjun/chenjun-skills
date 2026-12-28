@@ -21,6 +21,7 @@ import json
 import pathlib
 import re
 import sys
+from html.parser import HTMLParser
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKELETON = ROOT / "templates" / "skeleton.html"
@@ -34,6 +35,47 @@ MEDIA_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 MIME_RE = re.compile(r"^(image|video|audio)/[A-Za-z0-9][A-Za-z0-9.+-]*$")
 TAG_RE = re.compile(r"<\s*(/?)\s*([a-zA-Z][\w-]*)")
 MEDIA_MIME = ("image/", "video/", "audio/")
+RESERVED_IDS = {"resize"}   # 外壳 resize 钩子占用的名字（HOOKS 命名空间共用）
+
+
+class _NotesHTMLChecker(HTMLParser):
+    """notes.html 白名单校验：标签只允许 TAGS_OK，属性不允许 on* / style。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.bad_tag = None
+        self.bad_attr = None
+
+    def _tag(self, tag, attrs):
+        if tag.lower() not in TAGS_OK:
+            if self.bad_tag is None:
+                self.bad_tag = tag
+            return
+        for name, _val in attrs:
+            n = name.lower()
+            if (n.startswith("on") or n == "style") and self.bad_attr is None:
+                self.bad_attr = name
+
+    def handle_starttag(self, tag, attrs):
+        self._tag(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        self._tag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag.lower() not in TAGS_OK and self.bad_tag is None:
+            self.bad_tag = tag
+
+
+def _check_notes_html(h: str):
+    """返回 (不允许的标签, 不允许的属性名)，均为 None 表示通过。"""
+    c = _NotesHTMLChecker()
+    try:
+        c.feed(h)
+        c.close()
+    except Exception:
+        pass
+    return c.bad_tag, c.bad_attr
 
 
 class SpecError(Exception):
@@ -106,6 +148,8 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
         if not isinstance(vid, str) or not ID_RE.match(vid):
             errs.append(f"views[{vi}].id 必须是小写字母开头的 id（只含 a-z0-9-），收到 {vid!r}")
             vid = f"view{vi}"
+        if vid in RESERVED_IDS:
+            errs.append(f"views[{vi}].id「{vid}」是外壳保留名（resize 钩子），换一个")
         if vid in seen_ids:
             errs.append(f"views[{vi}].id「{vid}」重复")
         seen_ids.append(vid)
@@ -237,11 +281,10 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
 
             elif kind == "notes":
                 h = b.get("html") or ""
-                for m in TAG_RE.finditer(h):
-                    if m.group(2).lower() not in TAGS_OK:
-                        errs.append(f"{loc}.html 含不允许的标签 <{m.group(2)}>（白名单：{' '.join(sorted(TAGS_OK))}）")
-                        break
-                if re.search(r"<[^>]+\s(on[a-z]+\s*=|style\s*=)", h, re.I):
+                bad_tag, bad_attr = _check_notes_html(h)
+                if bad_tag:
+                    errs.append(f"{loc}.html 含不允许的标签 <{bad_tag}>（白名单：{' '.join(sorted(TAGS_OK))}）")
+                if bad_attr:
                     errs.append(f"{loc}.html 不允许事件属性（on*）或 style 属性（白名单只放排版标签）")
                 if not h and not b.get("text"):
                     errs.append(f"{loc} 需要 html 或 text")
@@ -261,8 +304,12 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
                 for k, i in enumerate(ins):
                     if not i.get("id") or not re.match(r"^[A-Za-z_$][\w$]*$", str(i.get("id"))):
                         errs.append(f"{loc}.inputs[{k}] 的 id 必须能当变量名（字母开头）")
-                    if i.get("path") and get(payload, i["path"]) is None:
-                        errs.append(f"{loc}.inputs[{k}].path「{i['path']}」在 payload 里不存在")
+                    if i.get("path"):
+                        iv = get(payload, i["path"])
+                        if iv is None:
+                            errs.append(f"{loc}.inputs[{k}].path「{i['path']}」在 payload 里不存在")
+                        elif not _scalar(iv) or (isinstance(iv, str) and ";" in iv):
+                            errs.append(f"{loc}.inputs[{k}].path「{i['path']}」不是标量（或不含分号的单值），计算器输入只能放单个数值/字符串")
                 for k, o in enumerate(outs):
                     if not o.get("formula"):
                         errs.append(f"{loc}.outputs[{k}] 缺 formula")
@@ -278,6 +325,11 @@ def validate(spec, payload, spec_dir: pathlib.Path | None = None) -> tuple[list[
                 if "</script" in v.lower() or "<!--" in v:
                     errs.append(f"{loc} 的文本里不能出现 </script 或 <!--（会截断内联脚本）")
                     break
+    # 视图 label、顶层 title/footer 等也在块外，必须全量扫（大小写不敏感）
+    for s in _strings(spec):
+        if "</script" in s.lower() or "<!--" in s:
+            errs.append(f"views.json 的文本里不能出现 </script 或 <!--（会截断内联脚本）：{s[:40]!r}")
+            break
     return errs, warns
 
 
@@ -396,19 +448,15 @@ def _js(spec) -> str:
     return json.dumps(spec, ensure_ascii=False, separators=(",", ":")).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
-def business_js(spec, media_sel: dict) -> str:
+def business_js(spec) -> str:
     lines = [
         "  /* 由 scripts/gen_views.py 从 views.json 生成；要改内容请改 views.json，不要改这里。",
         "     外壳已提供：$ $$ esc fmt nfmt b64blob bytes wgs2gcj toGCJ P HOOKS isMobile openDrawer closeDrawer；",
         "     BLOCKS 见 templates/blocks.js（视图块运行时）。ES2017：不用 ?. ?? #私有字段 lookbehind */",
         "  var VIEWS = " + json.dumps([{"id": v["id"], "label": v["label"]} for v in spec["views"]], ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ";",
     ]
-    if media_sel:
-        lines.append("  /* MEDIA_SRC：媒体块 id → 目标元素 + MIME（进视图时才解码成 Blob URL） */")
-        lines.append("  var MEDIA_SRC = {" + ", ".join(
-            f"'{mid}': {{ sel: '{sel}', type: '{mime}' }}" for mid, (sel, mime) in media_sel.items()) + "};")
-    else:
-        lines.append("  var MEDIA_SRC = {};")
+    # 规格模式不走外壳的 MEDIA_SRC 懒加载：figure 块在自己的钩子里解码（见 blocks.js），两边都挂会二次解码
+    lines.append("  var MEDIA_SRC = {};")
     lines.append("  var SPEC = " + _js(spec) + ";   /* views.json 原样，块数据都从这里读 */")
     lines.append("  function R(vi, bi) {")
     lines.append("    var v = SPEC.views[vi], b = v.blocks[bi];")
@@ -426,7 +474,7 @@ def business_js(spec, media_sel: dict) -> str:
                 lines.append(f"    R({vi}, {bi});")
         lines.append("  };")
     if any(b["type"] in ("chart", "map") for v in spec["views"] for b in v["blocks"]):
-        lines.append("  HOOKS.resize = function () { BLOCKS.resize(); };")
+        lines.append("  HOOKS._resize = function () { BLOCKS.resize(); };")
     if any(b["type"] == "chart" for v in spec["views"] for b in v["blocks"]):
         lines.append("  /* 深色模式切换：图表颜色取自 CSS 变量，需重建 */")
         lines.append("  (function () { var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)'); if (!mq) return;")
@@ -441,7 +489,8 @@ def apply_skeleton(skel: str, views: str, blocks_js: str, biz: str, footer: str 
     t, n1 = re.subn(r"(<!-- VIEWS:START -->).*?(<!-- VIEWS:END -->)",
                     lambda m: m.group(1) + "\n" + views + "\n" + m.group(2), skel, flags=re.S)
     t, n2 = re.subn(r"(/\* BUSINESS:START \*/\n).*?(/\* BUSINESS:END \*/)",
-                    lambda m: m.group(1) + blocks_js.strip("\n") + "\n" + biz.strip("\n") + "\n" + m.group(2), t, flags=re.S)
+                    lambda m: m.group(1) + "/* BLOCKS:RUNTIME:START */\n" + blocks_js.strip("\n")
+                              + "\n/* BLOCKS:RUNTIME:END */\n" + biz.strip("\n") + "\n" + m.group(2), t, flags=re.S)
     if n1 != 1 or n2 != 1:
         raise SpecError(f"骨架标记异常：VIEWS 匹配 {n1} 次，BUSINESS 匹配 {n2} 次（骨架被改过？）")
     if footer:
@@ -470,7 +519,10 @@ def generate(spec_path, payload_path, out_dir, skeleton=SKELETON, blocks_js_path
         spec = json.loads(spec_path.read_text("utf-8-sig"))
     except json.JSONDecodeError as e:
         raise SpecError(f"{spec_path.name} 不是合法 JSON：第 {e.lineno} 行第 {e.colno} 列：{e.msg}") from None
-    payload = json.loads(pathlib.Path(payload_path).read_text("utf-8"))
+    try:
+        payload = json.loads(pathlib.Path(payload_path).read_text("utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SpecError(f"{pathlib.Path(payload_path).name} 不是合法 JSON：第 {e.lineno} 行第 {e.colno} 列：{e.msg}") from None
 
     errs, warns = validate(spec, payload, spec_path.parent)
     if errs:
@@ -479,16 +531,16 @@ def generate(spec_path, payload_path, out_dir, skeleton=SKELETON, blocks_js_path
     # figure 块生成时要知道 mime、calc 要知道默认值：把解析结果挂到副本上（不写回 views.json）
     spec = json.loads(json.dumps(spec))
     media_decl = {m["id"]: m for m in spec.get("media") or []}
-    media_sel: dict[str, tuple[str, str]] = {}
     for v in spec["views"]:
         for i, b in enumerate(v["blocks"]):
             b["dom"] = dom_id(v["id"], i, b)   # 写进 SPEC，R() 按它取容器
             if b["type"] == "figure":
                 b["_media"] = list(media_decl.values())
+                b.setdefault("mime", media_decl[b["media"]]["mime"])   # 运行时 figure() 用的是块自己的 mime
             elif b["type"] == "calc":
                 b["_payload"] = payload   # 只给生成 HTML 用，_clean() 会剔掉
     vh = views_html(spec)
-    biz = business_js(_clean(spec), media_sel)
+    biz = business_js(_clean(spec))
     skel = pathlib.Path(skeleton).read_text("utf-8")
     blocks_js = pathlib.Path(blocks_js_path).read_text("utf-8")
     if "</script" in blocks_js.lower():

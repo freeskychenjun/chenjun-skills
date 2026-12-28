@@ -5,13 +5,14 @@
   python build_single_html.py --template T.html --payload data.json [--geo rivers.geojson]
                                [--media id=path ...] --title 标题 --version 0.1 --author 作者 [--date YYYY-MM-DD] --out 目录
 更新（只换数据块，不动代码）：
-  python build_single_html.py --update 旧.html --payload 新.json [--geo G] --bump patch|minor --out 目录
+  python build_single_html.py --update 旧.html --payload 新.json [--geo G] --bump major|minor --out 目录
+  --bump minor（默认）：次版本 +1，0.1 → 0.2；major：主版本 +1，0.9 → 1.0。patch 是 minor 的旧名，仍可用。
 
 模板占位符：{{LEAFLET_CSS}} {{LEAFLET_JS}} {{ECHARTS_JS}} {{PAYLOAD}} {{SIZE_INFO}}
            {{TITLE}} {{VERSION}} {{DATE}} {{AUTHOR}}
 模板标记：  <!--PAYLOAD_START-->…{{PAYLOAD}}…<!--PAYLOAD_END-->   <!-- MEDIA:START --><!-- MEDIA:END -->（媒体块自动生成在中间）
 """
-import argparse, base64, datetime, json, pathlib, re, sys
+import argparse, base64, datetime, functools, json, pathlib, re, sys
 import html as html_mod
 
 
@@ -23,12 +24,25 @@ MEDIA_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 PAYLOAD_START, PAYLOAD_END = "<!--PAYLOAD_START-->", "<!--PAYLOAD_END-->"
 MEDIA_START, MEDIA_END = "<!-- MEDIA:START -->", "<!-- MEDIA:END -->"
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# 版本是「主.次」两段：minor 次版本 +1（默认），major 主版本 +1。patch 是 minor 的旧名（行为一直是次版本 +1），留着兼容旧命令。
+BUMP_CHOICES = ("major", "minor", "patch")
+BUMP_HELP = "minor（默认）次版本 +1：0.1 → 0.2；major 主版本 +1：0.9 → 1.0；patch 是 minor 的旧名"
 ROOT_VENDOR = pathlib.Path(__file__).resolve().parent.parent / "vendor"
 
 
 def js_sanitize(s: str) -> str:
-    """库/脚本文本里出现的 </script 一律转义，避免提前结束 script 块。"""
-    return s.replace("</script", "<\\/script")
+    """库/脚本文本里出现的 </script 一律转义（HTML 结束标签不分大小写），避免提前结束 script 块。"""
+    return re.sub(r"(?i)</script", lambda _m: "<\\/script", s)
+
+
+def load_json(path):
+    """读 JSON：容 UTF-8 BOM，写坏时给文件名 + 行列号的人话错误。"""
+    p = pathlib.Path(path)
+    try:
+        return json.loads(p.read_text("utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{p.name} 不是合法 JSON：第 {e.lineno} 行第 {e.colno} 列：{e.msg}") from None
 
 
 def leaflet_css(vendor_dir: pathlib.Path) -> str:
@@ -78,6 +92,8 @@ def build(template: str, payload: dict, geo, media: dict, meta: dict, vendor_dir
         raise ValueError("缺少标题（--title）")
     if not VERSION_RE.match(str(meta.get("version", ""))):
         raise ValueError(f"版本号格式应为 主.次，收到 {meta.get('version')!r}")
+    if not DATE_RE.match(str(meta.get("date", ""))):
+        raise ValueError(f"日期格式应为 YYYY-MM-DD，收到 {meta.get('date')!r}")
     if PAYLOAD_START not in template or PAYLOAD_END not in template:
         raise ValueError("模板缺少 PAYLOAD 标记（<!--PAYLOAD_START-->…<!--PAYLOAD_END-->）")
     payload = dict(payload or {})
@@ -99,20 +115,27 @@ def build(template: str, payload: dict, geo, media: dict, meta: dict, vendor_dir
     lib_b = len(lcss.encode("utf-8")) + len(ljs.encode("utf-8")) + len(ejs.encode("utf-8"))
     media_b = sum(pathlib.Path(p).stat().st_size for p in (media or {}).values())
     parts = {"LEAFLET_CSS": lcss, "LEAFLET_JS": js_sanitize(ljs), "ECHARTS_JS": js_sanitize(ejs), "PAYLOAD": pay,
-             "SIZE_INFO": size_info(lib_b, media_b, len(pay.encode("utf-8"))),
-             "TITLE": html_mod.escape(str(meta["title"]), quote=False), "VERSION": str(meta["version"]), "DATE": str(meta["date"]), "AUTHOR": html_mod.escape(str(meta["author"]), quote=False)}
+             "SIZE_INFO": size_info(lib_b, media_b, len(pay.encode("utf-8"))).replace(
+                 "__TOTAL__", "0.00 MB（其中 base64 媒体 %.2f MB）" % (media_b64_len / 1e6)),
+             "TITLE": html_mod.escape(str(meta["title"]), quote=False), "VERSION": str(meta["version"]),
+             "DATE": html_mod.escape(str(meta["date"]), quote=False), "AUTHOR": html_mod.escape(str(meta["author"]), quote=False)}
     html = template
     if re.search(re.escape(MEDIA_START) + r"\s*" + re.escape(MEDIA_END), html):
         html = re.sub(re.escape(MEDIA_START) + r"\s*" + re.escape(MEDIA_END), lambda _m: MEDIA_START + "\n" + media_html + "\n" + MEDIA_END, html, count=1)
     elif media_html:
         raise ValueError("模板缺少 MEDIA 标记（<!-- MEDIA:START --><!-- MEDIA:END -->），媒体无处安放")
-    for k, v in parts.items():
-        html = html.replace("{{" + k + "}}", v)
-    html = html.replace("__TOTAL__", "%.2f MB（其中 base64 媒体 %.2f MB）" % (len(html.encode("utf-8")) / 1e6, media_b64_len / 1e6))
-    html = refresh_size_info(html)   # 按实际注入的库重算"库代码（…）X MB"，与体积构成一致
-    left = re.findall(r"\{\{[A-Z_]+\}\}|__TOTAL__", html)
+    # 对模板本身做一次单趟替换：插进去的数据/库代码不再被扫描，既避免数据里的 {{DATE}} 被改写，
+    # 也省掉 9 趟 29 MB 全文 replace。
+    left = sorted({m.group(0) for m in re.finditer(r"\{\{[A-Z_]+\}\}|__TOTAL__", html) if m.group(0) != "__TOTAL__" and m.group(0)[2:-2] not in parts})
     if left:
-        raise ValueError(f"模板占位符未被替换: {sorted(set(left))}")
+        raise ValueError(f"模板占位符未被替换: {left}")
+    def _fill(m):
+        k = m.group(0)
+        if k == "__TOTAL__":
+            return "0.00 MB（其中 base64 媒体 %.2f MB）" % (media_b64_len / 1e6)
+        return parts[k[2:-2]]
+    html = re.sub(r"\{\{[A-Z_]+\}\}|__TOTAL__", _fill, html)
+    html = refresh_size_info(html)   # 按实际注入的库重算"库代码（…）X MB"，与体积构成一致
     for mid in (media or {}):
         if f'id="{mid}"' not in html:
             raise ValueError(f"媒体 {mid!r} 未能写入产物（MEDIA 标记异常）")
@@ -126,30 +149,72 @@ _PAYLOAD_RE = re.compile(re.escape(PAYLOAD_START) + r"\s*<script[^>]*>(.*?)</scr
 LIB_MARKERS = {"leaflet/leaflet.js": "Leaflet 1.", "leaflet/leaflet.css": ".leaflet-pane", "echarts/echarts.min.js": "Licensed to the Apache Software Foundation"}
 
 
+@functools.lru_cache(maxsize=32)
+def _lib_text_size(vendor_dir: str, rel: str) -> int:
+    return len((pathlib.Path(vendor_dir) / rel).read_text("utf-8").encode("utf-8"))
+
+
 def library_bytes(html: str, vendor_dir: pathlib.Path = ROOT_VENDOR) -> int:
     """按产物里**实际存在**的库计算体积：删掉 {{ECHARTS_JS}} 后不能再把 ECharts 计进去。"""
     total = 0
+    vd = str(vendor_dir)
     for rel, marker in LIB_MARKERS.items():
         if marker in html:
-            total += len((vendor_dir / rel).read_text("utf-8").encode("utf-8"))
+            total += _lib_text_size(vd, rel)
     return total
+
+
+def _media_total_len(html: str) -> int:
+    """内嵌媒体 base64 总字符数：用 str.find 扫（C 实现，比正则 0.27s 快一个量级）。"""
+    total = 0
+    pos = 0
+    while True:
+        i = html.find('<script type="application/base64"', pos)
+        if i < 0:
+            return total
+        gt = html.find(">", i)
+        if gt < 0:
+            return total
+        end = html.find("</script>", gt + 1)
+        if end < 0:
+            return total
+        total += end - (gt + 1)
+        pos = end + 9
+
+
+def _payload_len(html: str) -> int:
+    i = html.find(PAYLOAD_START)
+    if i < 0:
+        return 0
+    j = html.find(PAYLOAD_END, i)
+    if j < 0:
+        return 0
+    seg = html[i:j]
+    a = seg.find("<script")
+    gt = seg.find(">", a)
+    end = seg.find("</script>", gt + 1)
+    if a < 0 or gt < 0 or end < 0:
+        return 0
+    return len(seg[gt + 1:end].encode("utf-8"))
 
 
 def size_report(html: str, vendor_dir: pathlib.Path = ROOT_VENDOR) -> dict:
     lib = library_bytes(html, vendor_dir)
-    media_b = sum(len(m) for m in _MEDIA_RE.findall(html))
-    pm = _PAYLOAD_RE.search(html)
-    pay_b = len(pm.group(1).encode("utf-8")) if pm else 0
+    media_b = _media_total_len(html)
+    pay_b = _payload_len(html)
     total = len(html.encode("utf-8"))
     return {"total_bytes": total, "lib_bytes": lib, "media_b64_bytes": media_b, "payload_bytes": pay_b, "code_bytes": max(total - lib - media_b - pay_b, 0)}
 
 
 def bump_version(v: str, how: str) -> str:
+    """major：主版本 +1（0.9 → 1.0）；minor / patch：次版本 +1（0.1 → 0.2）。"""
     m = VERSION_RE.match(str(v).strip())
     if not m:
         raise ValueError(f"版本号格式应为 主.次，收到 {v!r}")
+    if how not in BUMP_CHOICES:
+        raise ValueError(f"--bump 只能是 major / minor（patch 是 minor 的旧名），收到 {how!r}")
     ma, mi = m.groups()
-    return f"{int(ma) + 1}.0" if how == "minor" else f"{ma}.{int(mi) + 1}"
+    return f"{int(ma) + 1}.0" if how == "major" else f"{ma}.{int(mi) + 1}"
 
 
 def output_name(title: str, version: str, date: str) -> str:
@@ -157,9 +222,12 @@ def output_name(title: str, version: str, date: str) -> str:
     return f"{safe}_v{version}_{date.replace('-', '')}.html"
 
 
-def write_out(html: str, title: str, version: str, date: str, out_dir: str) -> pathlib.Path:
+def write_out(html: str, title: str, version: str, date: str, out_dir: str, verbose: bool = False) -> pathlib.Path:
     out = pathlib.Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    p = out / output_name(title, version, date); p.write_text(html, "utf-8", newline="\n")
+    p = out / output_name(title, version, date)
+    if verbose and p.exists():
+        print(f"注意：目标文件已存在，将被覆盖：{p}")
+    p.write_text(html, "utf-8", newline="\n")
     return p
 
 
@@ -176,11 +244,14 @@ _DATE_TAG_RE = re.compile(r'(data-meta="date">)(\d{4}-\d{2}-\d{2})(<)')
 SIZE_INFO_RE = re.compile(r"本文件约 [^<]*?其余为页面代码。")
 
 
-def refresh_size_info(html: str) -> str:
+def refresh_size_info(html: str, r: dict | None = None) -> str:
     """更新数据后重算"本文件约 X MB"自述。"""
-    r = size_report(html)
+    m = SIZE_INFO_RE.search(html)
+    if not m:
+        return html
+    r = r or size_report(html)
     new = size_info(r["lib_bytes"], round(r["media_b64_bytes"] * 3 / 4), r["payload_bytes"], lib_label(html)).replace("__TOTAL__", "%.2f MB（其中 base64 媒体 %.2f MB）" % (r["total_bytes"] / 1e6, r["media_b64_bytes"] / 1e6))
-    return SIZE_INFO_RE.sub(lambda _m: new, html, count=1) if SIZE_INFO_RE.search(html) else html
+    return html[:m.start()] + new + html[m.end():]
 
 
 def meta_of(html: str) -> dict:
@@ -226,10 +297,14 @@ def main(argv=None) -> int:
     ap.add_argument("--template"); ap.add_argument("--payload", required=True); ap.add_argument("--geo")
     ap.add_argument("--media", action="append", default=[], help="id=path，可多次"); ap.add_argument("--title"); ap.add_argument("--version", default="0.1")
     ap.add_argument("--author", default=""); ap.add_argument("--date", default=datetime.date.today().isoformat()); ap.add_argument("--out", required=True)
-    ap.add_argument("--update"); ap.add_argument("--bump", choices=["patch", "minor"], default="patch")
+    ap.add_argument("--update"); ap.add_argument("--bump", choices=list(BUMP_CHOICES), default="minor", help=BUMP_HELP)
     a = ap.parse_args(argv)
-    payload = json.loads(pathlib.Path(a.payload).read_text("utf-8"))
-    geo = json.loads(pathlib.Path(a.geo).read_text("utf-8")) if a.geo else None
+    try:
+        payload = load_json(a.payload)
+        geo = load_json(a.geo) if a.geo else None
+    except (ValueError, OSError) as e:
+        print(f"读取失败：{e}")
+        return 1
     media = {}
     for m in a.media:
         mid, sep, path = m.partition("=")
@@ -241,19 +316,23 @@ def main(argv=None) -> int:
             return 1
         media[mid] = path
     if a.update:
-        old_html = pathlib.Path(a.update).read_text("utf-8")
-        today = datetime.date.today().isoformat()
-        html, ver, date = update_payload(old_html, payload, a.bump, today, geo)
-        title = meta_of(html).get("title") or pathlib.Path(a.update).stem.split("_v")[0]
-        report(html, write_out(html, title, ver, date, a.out))
+        try:
+            old_html = pathlib.Path(a.update).read_text("utf-8")
+            today = datetime.date.today().isoformat()
+            html, ver, date = update_payload(old_html, payload, a.bump, today, geo)
+            title = meta_of(html).get("title") or pathlib.Path(a.update).stem.split("_v")[0]
+        except (ValueError, OSError) as e:
+            print(f"组装失败：{e}")
+            return 1
+        report(html, write_out(html, title, ver, date, a.out, verbose=True))
         return 0
     meta = {"title": a.title, "version": a.version, "date": a.date, "author": a.author}
     try:
         html = build(pathlib.Path(a.template).read_text("utf-8"), payload, geo, media, meta, ROOT_VENDOR)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(f"组装失败：{e}")
         return 1
-    report(html, write_out(html, a.title, a.version, a.date, a.out))
+    report(html, write_out(html, a.title, a.version, a.date, a.out, verbose=True))
     return 0
 
 

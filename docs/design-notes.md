@@ -48,3 +48,15 @@
 
 ## 第三方审查
 `docs/optimization-review-2026-12-09.md`（MiniMax M4）提出的 P0/P1/P2 共 22 条已全部处理；其取证方法可复用于回归。
+
+## 2026-12-28 评审后的四个决定
+`docs/code-review-2026-12-28.md`「想问问」里的四条，Chenjun 当天拍板按评审建议处理：
+
+- **`--bump` 改名为 `major` / `minor`**：版本是「主.次」两段，`--bump major` 主版本 +1（0.9 → 1.0），`--bump minor`（默认）次版本 +1（0.1 → 0.2）。原来的 `--bump minor` 实际是主版本 +1、`--bump patch` 才是次版本 +1，名字和语义相反。`patch` 保留为 `minor` 的旧名（行为不变），旧命令不用改；**旧文档里「`--bump minor` 到下一主版本」的写法已失效**，要主版本 +1 请用 `major`。
+- **KPI 不写 `digits` 时按数据本身显示**：整数不带小数位（5 → `5`），小数保留到不丢信息为止、最多 6 位（24.59 → `24.59`，1234.5 → `1234.5`）。原来默认 0 位，水文上常见的「最高水位 24.59 m」会显示成 25。表格默认仍是 1 位（同一列小数位一致更好读）；要固定小数位就显式写 `digits`，`format: "int"` 仍是强制取整。
+- **`check` 只适用于骨架产物**：外壳 `hidden`、`#fallback`、`data-meta`、CSP、viewport 都是 `templates/skeleton.html` 的约定，不打算放开成通用 HTML 检查。命中这几条（`NO_HIDDEN_SHELL` / `NO_CSP` / `NO_META` / `NO_VIEWPORT`）时，`check_single_html.py` 与 `ship_report.py` 会多打一句「只适用于由骨架生成的产物」，规则名和消息不变。
+- **规格模式不启用 `MEDIA_SRC`**：`figure` 块在自己的钩子里用 `b64blob` 解码，`MEDIA_SRC` 保持为空——两边都挂会二次解码。生成器里遗留的 `media_sel` 参数已删除；手写路线的 `MEDIA_SRC` 懒加载机制不变。
+
+## verify 的条件等待不用 wait_for_function
+- 2026-12-28 实测：`page.wait_for_function("字符串条件")` 的条件是在页面的 rAF 回调里靠 `eval` 求值的，而产物 CSP 没有 `'unsafe-eval'`——条件首拍不为真就抛 EvalError（20/20），首拍为真也偶尔漏出一条 pageerror。以前这些错误被各调用点的 `try/except` 吞掉没人看见；补查「首屏之后的错误」之后，小夹具的回归时红时绿。
+- 现在 `_wait_until` 用 `evaluate("() => …")` 在 Python 侧轮询（走 CDP 调用，不受这条限制，实测 220 次 0 条），9 处调用点统一替换。以后写新的等待一律用它，不要再用 `wait_for_function`。

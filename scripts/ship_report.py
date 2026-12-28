@@ -91,14 +91,23 @@ def _client(port: int, req: dict, timeout: float = 180.0) -> dict:
 def _serve(port: int, idle: float) -> int:
     import socket
     import verify_single_html as V
-    print(f"验证服务：127.0.0.1:{port}（空闲 {idle:.0f}s 自动退出；Ctrl+C 结束）", flush=True)
-    V.get_session()          # 预热：Edge 启动 + 首次解析都在这里付掉
-    print("浏览器已预热，等任务…", flush=True)
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", port))
-    srv.listen(4)
+    try:
+        srv.bind(("127.0.0.1", port))
+        srv.listen(4)
+    except OSError as e:
+        srv.close()
+        print(f"无法监听 127.0.0.1:{port}：{e}")
+        return 1
     srv.settimeout(idle)
+    print(f"验证服务：127.0.0.1:{port}（空闲 {idle:.0f}s 自动退出；Ctrl+C 结束）", flush=True)
+    try:
+        V.get_session()          # 预热：Edge 启动 + 首次解析都在这里付掉
+    except Exception:
+        srv.close()
+        raise
+    print("浏览器已预热，等任务…", flush=True)
     try:
         while True:
             try:
@@ -154,8 +163,11 @@ def main(argv=None) -> int:
     ap.add_argument("--date", default=datetime.date.today().isoformat())
     ap.add_argument("--out")
     ap.add_argument("--update")
-    ap.add_argument("--bump", choices=["patch", "minor"], default="patch")
+    ap.add_argument("--bump", choices=list(B.BUMP_CHOICES), default="minor", help=B.BUMP_HELP)
     ap.add_argument("--shots", help="截图目录（默认 <out>/shots/<文件名去掉扩展名>）")
+    ap.add_argument("--max-file-mb", type=float, default=30); ap.add_argument("--max-video-mb", type=float, default=15)
+    ap.add_argument("--max-media-mb", type=float, default=20); ap.add_argument("--max-data-mb", type=float, default=1)
+    ap.add_argument("--max-image-mb", type=float, default=3); ap.add_argument("--max-audio-mb", type=float, default=10)
     ap.add_argument("--fast", action="store_true", help="只跑桌面 + 手机（迭代用；交付前跑完整模式）")
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--serve", type=int, metavar="PORT", help="起常驻验证服务（浏览器与页面缓存留在内存，后续每次验证 ~2.5 s）")
@@ -203,8 +215,12 @@ def main(argv=None) -> int:
         if not a.geo and spec.get("geo"):
             a.geo = str(spec_path.parent / spec["geo"])
 
-    payload = json.loads(pathlib.Path(a.payload).read_text("utf-8"))
-    geo = json.loads(pathlib.Path(a.geo).read_text("utf-8")) if a.geo else None
+    try:
+        payload = B.load_json(a.payload)
+        geo = B.load_json(a.geo) if a.geo else None
+    except (ValueError, OSError) as e:
+        print(f"组装失败：{e}")
+        return 1
     media = {}
     for m in a.media:
         mid, _, path = m.partition("=")
@@ -216,23 +232,27 @@ def main(argv=None) -> int:
 
     # 1) 组装 -----------------------------------------------------------------
     t = time.perf_counter()
-    if a.update:
-        html, ver, date = B.update_payload(pathlib.Path(a.update).read_text("utf-8"), payload, a.bump,
-                                           datetime.date.today().isoformat(), geo)
-        title = B.meta_of(html).get("title") or pathlib.Path(a.update).stem.split("_v")[0]
-    else:
-        html = B.build(pathlib.Path(a.template).read_text("utf-8"), payload, geo, media, meta, B.ROOT_VENDOR)
-        title, ver, date = a.title, a.version, a.date
+    try:
+        if a.update:
+            html, ver, date = B.update_payload(pathlib.Path(a.update).read_text("utf-8"), payload, a.bump,
+                                               datetime.date.today().isoformat(), geo)
+            title = B.meta_of(html).get("title") or pathlib.Path(a.update).stem.split("_v")[0]
+        else:
+            html = B.build(pathlib.Path(a.template).read_text("utf-8"), payload, geo, media, meta, B.ROOT_VENDOR)
+            title, ver, date = a.title, a.version, a.date
+    except (ValueError, OSError, json.JSONDecodeError) as e:
+        print(f"组装失败：{e}")
+        return 1
     if not title:
         print("组装失败：缺少 --title（更新模式会自动继承旧标题）")
         return 1
-    out_path = B.write_out(html, title, ver, date, a.out)
+    out_path = B.write_out(html, title, ver, date, a.out, verbose=True)
     t_build = time.perf_counter() - t
     sizes = B.size_report(html)
 
     # 2) 静态自检 -------------------------------------------------------------
     t = time.perf_counter()
-    issues = C.check(html, 30, 15)
+    issues = C.check(html, a.max_file_mb, a.max_video_mb, a.max_media_mb, a.max_data_mb, a.max_image_mb, a.max_audio_mb)
     t_check = time.perf_counter() - t
     errs = [i for i in issues if i.level == "ERROR"]
     warns = [i for i in issues if i.level == "WARN"]
@@ -255,7 +275,7 @@ def main(argv=None) -> int:
             try:
                 # 服务进程的 cwd 可能与本进程不同：必须传绝对路径
                 resp = _client(a.use, {"file": str(out_path.resolve()), "shots": str(shots.resolve()), "mode": mode})
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 print(f"  常驻服务连不上（{e}）→ 本次本地跑")
             if resp and resp.get("error"):
                 fails = [f"验证服务异常: {resp['error']}"]
@@ -289,6 +309,7 @@ def main(argv=None) -> int:
         "file": str(out_path), "size_mb": round(out_path.stat().st_size / 1e6, 2),
         "sizes": sizes, "ok": ok, "mode": mode,
         "errors": [f"{i.code}: {i.message}" for i in errs],
+        "check_hint": C.skeleton_hint(errs),
         "warns": [f"{i.code}: {i.message}" for i in warns],
         "failures": fails, "layout_warnings": vwarns,
         "contact_sheet": sheet,
@@ -315,6 +336,9 @@ def main(argv=None) -> int:
         print(f"  自检 ERROR {len(errs)}：")
         for i in errs:
             print(f"    - {i.code}: {i.message}")
+        hint = C.skeleton_hint(errs)
+        if hint:
+            print(f"    → {hint}")
     if warns:
         print(f"  自检 WARN {len(warns)}：")
         for i in warns[:8]:

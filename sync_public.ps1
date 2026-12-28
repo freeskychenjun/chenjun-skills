@@ -12,18 +12,20 @@ $cur = (git branch --show-current)
 if ($cur -ne 'dev') { throw "run this from the 'dev' branch (current: $cur)" }
 $dirty = @(git status --porcelain)
 if ($dirty.Count -gt 0) { throw "working tree has uncommitted changes; commit or stash first" }
+if ($WhatIf) {
+    # Read-only: never checkout/read-tree in -WhatIf mode
+    $d = @(git diff --stat public dev)
+    if ($d.Count -gt 0) { $d | Select-Object -Last 5 } else { Write-Output "nothing to sync" }
+    exit 0
+}
 git checkout -q public
 try {
     git read-tree -u --reset dev
     git diff --cached --quiet; $changed = ($LASTEXITCODE -ne 0)
-    if ($WhatIf) {
-        if ($changed) { git diff --cached --stat | Select-Object -Last 5 } else { Write-Output "nothing to sync" }
-    } else {
-        $sha = (git rev-parse --short dev)
-        if ($changed) { git commit -q -m ("sync from dev " + $sha); Write-Output ("committed snapshot of dev " + $sha) }
-        git push -q origin public:main
-        if ($changed) { Write-Output "pushed -> https://github.com/freeskychenjun/single-html-report (main)" } else { Write-Output "pushed (no changes)" }
-    }
+    $sha = (git rev-parse --short dev)
+    if ($changed) { git commit -q -m ("sync from dev " + $sha); Write-Output ("committed snapshot of dev " + $sha) }
+    git push -q origin public:main
+    if ($changed) { Write-Output "pushed -> https://github.com/freeskychenjun/single-html-report (main)" } else { Write-Output "pushed (no changes)" }
 } finally {
     git checkout -q dev
 }

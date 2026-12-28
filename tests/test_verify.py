@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """verify_single_html：浏览器自动化断言。需要 playwright + 系统 Edge。"""
 import os
-import pathlib, re, sys, tempfile, unittest
+import pathlib, re, sys, tempfile, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FX = ROOT / "tests" / "fixtures"
@@ -121,6 +121,17 @@ class CoverageTest(unittest.TestCase):
         self.assertTrue(any("触控" in f for f in fails), fails)
 
     @unittest.skipUnless(HAS_PW, "playwright 未安装")
+    def test_late_error_after_first_view_fails(self):
+        html, name = example_html()
+        broken = html.replace(
+            "HOOKS.calc = function () {",
+            "HOOKS.calc = function () { console.error('late-console-error'); setTimeout(function () { throw new Error('late boom'); }, 0);",
+            1)
+        self.assertNotEqual(broken, html, "未找到 HOOKS.calc")
+        fails = self._fails(broken, name)
+        self.assertTrue(any("首屏之后" in f for f in fails), fails)
+
+    @unittest.skipUnless(HAS_PW, "playwright 未安装")
     def test_per_view_screenshots_exist(self):
         html, name = example_html()
         with tempfile.TemporaryDirectory() as d:
@@ -210,3 +221,31 @@ class ContactSheetFreshnessTest(unittest.TestCase):
             old = shots / "contact-sheet.jpg"; old.write_bytes(b"old")
             self.assertIsNone(v.make_contact_sheet(shots, files=[]))
             self.assertFalse(old.exists(), "没有新截图时不能留下旧拼图")
+
+
+class WaitUntilTest(unittest.TestCase):
+    """条件等待必须能在严格 CSP（无 unsafe-eval）的产物里工作，且不冒出 Playwright 自己的 pageerror。
+    以前用 wait_for_function(字符串)：条件首拍不为真时在 rAF 回调里被 CSP 拦下（EvalError），小夹具的回归时红时绿。"""
+    @unittest.skipUnless(HAS_PW, "playwright 未安装")
+    def test_waits_through_false_condition_without_csp_pageerror(self):
+        html, name = example_html()
+        with tempfile.TemporaryDirectory() as d:
+            p = write_tmp(html, d, name)
+
+            async def run():
+                sess = v.get_session()
+                ctx, pg, errs, _ = await v._new_page(sess.browser, p.resolve().as_uri(), dict(viewport={"width": 1280, "height": 900}))
+                try:
+                    t0 = time.perf_counter()
+                    self.assertFalse(await v._wait_until(pg, "document.body.classList.contains('never-appears')", 150))
+                    waited = time.perf_counter() - t0
+                    await pg.evaluate("() => { setTimeout(function () { document.body.classList.add('late-marker'); }, 120); }")
+                    self.assertTrue(await v._wait_until(pg, "document.body.classList.contains('late-marker')", 1500))
+                    await pg.wait_for_timeout(100)
+                    return waited, errs
+                finally:
+                    await ctx.close()
+
+            waited, errs = v.get_session().run(run())
+        self.assertGreaterEqual(waited, 0.15, "条件为假时应等到超时，而不是抛错提前返回")
+        self.assertFalse(any("unsafe-eval" in e for e in errs), errs)

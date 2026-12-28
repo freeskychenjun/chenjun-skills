@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """check_single_html：静态自检的每一项都能抓到对应坏样本。"""
-import pathlib, re, sys, unittest
+import pathlib, re, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FX = ROOT / "tests" / "fixtures"
@@ -27,6 +27,10 @@ class GoodSampleTest(unittest.TestCase):
         from test_example import rebuild
         html, _ = rebuild()
         self.assertEqual([i for i in c.check(html) if i.level == "ERROR"], [])
+
+    def test_placeholder_like_text_in_payload_is_not_a_leftover_placeholder(self):
+        html = b.build((FX / "mini_template.html").read_text("utf-8"), {"note": "版本 {{DATE}} 汇总"}, None, {}, META, ROOT / "vendor")
+        self.assertNotIn("PLACEHOLDER", codes(c.check(html)))
 
 
 class BadSampleTest(unittest.TestCase):
@@ -109,6 +113,18 @@ class BadSampleTest(unittest.TestCase):
     def test_shell_not_hidden(self):
         self.assertCode(good_html().replace('<header class="hd" hidden>', '<header class="hd">'), "NO_HIDDEN_SHELL")
 
+    def test_url_in_prose_is_not_a_css_external_link(self):
+        html = good_html().replace("</main>", "<p>数据来源详见 (https://data.example.cn/wap)</p></main>")
+        self.assertNotIn("EXT_LINK", codes(c.check(html)))
+
+    def test_css_url_external_link_is_still_caught(self):
+        html = good_html().replace("</head>", "<style>.x{background:url(https://cdn.example/a.png)}</style></head>")
+        self.assertCode(html, "EXT_LINK")
+
+    def test_uppercase_http_external_link_is_caught(self):
+        html = good_html().replace("</body>", '<img src="HTTP://example.com/x.png" alt=""></body>')
+        self.assertCode(html, "EXT_LINK")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -133,11 +149,31 @@ class ScopeTest(unittest.TestCase):
         self.assertNotIn("LOOKBEHIND", codes(issues))
 
 
+class SkeletonScopeHintTest(unittest.TestCase):
+    """check 的外壳规则是骨架约定：命中时给一句适用范围提示，省得对着自写模板逐条排查。"""
+    def test_hint_when_shell_conventions_are_missed(self):
+        html = good_html().replace('<header class="hd" hidden>', '<header class="hd">')
+        self.assertIn("只适用于", c.skeleton_hint(c.check(html)))
+        no_csp = re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>', "", good_html())
+        self.assertIn("骨架", c.skeleton_hint(c.check(no_csp)))
+
+    def test_no_hint_for_skeleton_products(self):
+        self.assertEqual(c.skeleton_hint(c.check(good_html())), "")
+
+    def test_cli_prints_the_hint(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "x.html"
+            p.write_text(good_html().replace('<header class="hd" hidden>', '<header class="hd">'), "utf-8")
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_single_html.py"), str(p)],
+                               capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("只适用于", r.stdout)
+
+
 class LexerScanTest(unittest.TestCase):
     """P0-3：语法基线扫描要能在字符串/模板/正则/注释共存的代码里正确识别 ES2020 记号。"""
     def build_with(self, inject):
         return b.build((FX / "mini_template.html").read_text("utf-8").replace("Object.keys(P)", inject + "Object.keys(P)"), {"a": 1}, None, {}, META, ROOT / "vendor")
-        return b.build((FX / "mini_template.html").read_text("utf-8").replace("Object.keys(P)", inject + "Object.keys(P)"), PAY, None, {}, META, ROOT / "vendor")
 
     def test_string_with_double_slash_does_not_hide_optional_chaining(self):
         self.assertIn("SYNTAX_ES2020", codes(c.check(self.build_with("var u = 'a//b'; (P.a)?.b; "))))

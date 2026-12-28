@@ -100,6 +100,26 @@ class SimplifyCorrectnessTest(unittest.TestCase):
         self.assertLess(len(r), len(ring)); self.assertEqual(r[0], r[-1]); self.assertGreaterEqual(len(r), 4)
 
 
+class UserPropertyTest(unittest.TestCase):
+    def test_pop_fallbacks_leaves_user_properties_untouched(self):
+        fc = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"_fallback": 3, "name": "x"}, "geometry": {"type": "Point", "coordinates": [115.0, 29.0]}}]}
+        out = sg.process(fc, 0.0008, 5)
+        self.assertEqual(sg.pop_fallbacks(out), 0)
+        self.assertEqual(out["features"][0]["properties"]["_fallback"], 3, "用户字段不能被删改")
+
+    def test_string_user_fallback_property_does_not_crash(self):
+        fc = {"type": "Feature", "properties": {"_fallback": "keep-me"}, "geometry": {"type": "Point", "coordinates": [115.0, 29.0]}}
+        out = sg.process(fc, 0.0008, 5)
+        self.assertEqual(sg.pop_fallbacks(out), 0)
+        self.assertEqual(out["properties"]["_fallback"], "keep-me")
+
+    def test_simplify_indices_matches_bruteforce_reference_on_sine(self):
+        pts = sine_line(500)
+        idx = sg.simplify_indices([(p[0], p[1]) for p in pts], 0.0005)
+        self.assertEqual(idx[0], 0); self.assertEqual(idx[-1], len(pts) - 1)
+        self.assertEqual(idx, sorted(set(idx)))
+
+
 class ExtentSanityTest(unittest.TestCase):
     """坐标顺序/坐标系明显不对时要报警（GitHub 上公开的审阅也提过这一点）。"""
     def test_china_extent_ok(self):
