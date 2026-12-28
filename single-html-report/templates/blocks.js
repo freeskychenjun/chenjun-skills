@@ -26,6 +26,12 @@ var BLOCKS = (function () {
   }
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
   function num(v, digits) { return isNum(v) ? (+v).toFixed(digits == null ? 1 : digits) : '—'; }
+  /* KPI 不写 digits 时的默认：整数不带小数位，小数保留到不丢信息为止（最多 6 位）——最高水位 24.59 不会被四舍五入成 25。
+     表格默认仍是 1 位（同一列小数位一致更好读）；要固定小数位就显式写 digits */
+  function autoNum(v) {
+    for (var d = 0; d < 6; d++) { if (+(+v).toFixed(d) === +v) return (+v).toFixed(d); }
+    return String(+(+v).toFixed(6));
+  }
   function cell(v, col) {
     if (v == null || v === '') return '—';
     /* 单位只写在表头（列头「流域面积（km²）」），格子里不再重复 */
@@ -82,8 +88,8 @@ var BLOCKS = (function () {
     el.innerHTML = items.map(function (it) {
       var v = it.path ? get(P, it.path) : it.value;
       var text;
-      if (it.format === 'int') text = isNum(v) ? Math.round(v).toLocaleString('zh-CN') : String(v == null ? '—' : v);
-      else if (isNum(v)) text = num(v, it.digits == null ? 0 : it.digits);
+      if (it.format === 'int') text = isNum(v) ? Math.round(v).toLocaleString('zh-CN') : esc(v == null ? '—' : v);
+      else if (isNum(v)) text = it.digits == null ? autoNum(v) : num(v, it.digits);
       else text = esc(v == null ? '—' : v);
       var note = it.notePath ? get(P, it.notePath) : it.note;
       return '<div class="kpi"><div class="l">' + esc(it.label) + '</div><div class="v">' + text +
@@ -250,7 +256,17 @@ var BLOCKS = (function () {
         var dot = L.circleMarker(llf, { radius: 8, color: '#fff', weight: 2, fillColor: c, fillOpacity: 1 });
         var hit = L.circleMarker(llf, { radius: 20, opacity: 0, fillOpacity: 0, interactive: true });
         dot.bindTooltip(esc(get(p, b.label || 'name') || ''));
-        if (b.popup) { var show = function () { openDrawer(popupHtml(p, b.label || 'name', P)); }; dot.on('click', show); hit.on('click', show); }
+        if (b.popup) {
+          /* 只给透明热区 hit 挂 click：canvas 会把一次点击派发给命中位置上的所有图层，dot 再挂一次会触发两次开抽屉 */
+          var lastP = null;
+          var show = function () {
+            var dr = document.getElementById('drawer');
+            if (lastP === p && dr && dr.classList.contains('on')) return;
+            lastP = p;
+            openDrawer(popupHtml(p, b.label || 'name', P));
+          };
+          hit.on('click', show);
+        }
         vectors.addLayer(hit); vectors.addLayer(dot);
       });
     }
@@ -363,7 +379,7 @@ var BLOCKS = (function () {
     if (!fn) throw new Error('未知 block 类型「' + b.type + '」（可用：' + Object.keys(TABLE).join(' / ') + '）');
     fn(b, el, P, ctx || {});
   }
-  /* 视图里有图表的：resize / 深色切换要重建（生成器把这两个挂到 HOOKS.resize 上） */
+  /* 视图里有图表的：resize / 深色切换要重建（生成器把 resize 挂到 HOOKS._resize 上） */
   function resize() {
     if (MAP) MAP.invalidateSize(false);
     CHARTS.forEach(function (c) { c.inst.resize(); });

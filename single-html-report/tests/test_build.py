@@ -81,6 +81,39 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少标题"):
             b.build(TPL, PAY, None, {}, meta, ROOT / "vendor")
 
+    def test_payload_placeholder_like_text_is_not_rewritten(self):
+        payload = {"note": "版本 {{DATE}} 的 {{TITLE}} 汇总；编号 {{AUTHOR}}；共 __TOTAL__"}
+        html = build(payload=payload)
+        m = re.search(r"<!--PAYLOAD_START-->(.*?)<!--PAYLOAD_END-->", html, re.S)
+        data = json.loads(re.search(r"<script[^>]*>(.*)</script>", m.group(1), re.S).group(1))
+        self.assertEqual(data["note"], payload["note"])
+
+    def test_invalid_date_is_rejected(self):
+        meta = dict(META); meta["date"] = "2026/12/28"
+        with self.assertRaisesRegex(ValueError, "日期格式"):
+            b.build(TPL, PAY, None, {}, meta, ROOT / "vendor")
+
+    def test_closing_script_is_escaped_case_insensitively(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = pathlib.Path(d)
+            (v / "leaflet").mkdir(); (v / "echarts").mkdir()
+            (v / "leaflet" / "leaflet.js").write_text("var x = '</SCRIPT>';", "utf-8")
+            (v / "leaflet" / "leaflet.css").write_text(".a{background:url(images/layers.png)}", "utf-8")
+            (v / "echarts" / "echarts.min.js").write_text("var y = 1;", "utf-8")
+            html = build(vendor=v)
+        self.assertNotIn("</SCRIPT>", html)
+        self.assertIn("<\\/script>", html)
+
+    def test_load_json_accepts_bom_and_names_bad_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "data.json"
+            p.write_bytes(b"\xef\xbb\xbf" + json.dumps({"a": 1}).encode("utf-8"))
+            self.assertEqual(b.load_json(p), {"a": 1})
+            bad = pathlib.Path(d) / "bad.json"
+            bad.write_text("{oops", "utf-8")
+            with self.assertRaisesRegex(ValueError, "bad.json"):
+                b.load_json(bad)
+
     def test_size_report_sums(self):
         html = build(); r = b.size_report(html)
         for k in ["total_bytes", "lib_bytes", "media_b64_bytes", "payload_bytes", "code_bytes"]:
@@ -120,9 +153,17 @@ class UpdateTest(unittest.TestCase):
         strip = lambda h, v, d: re.sub(r"本文件约 [^<]*?其余为页面代码。", "SIZE", re.sub(r"<!--PAYLOAD_START-->.*?<!--PAYLOAD_END-->", "", h, flags=re.S)).replace(f"v{v}", "vX").replace(f">{d}<", ">DATE<")
         self.assertEqual(strip(new, "0.2", today), strip(old, "0.1", META["date"]), "块外只允许版本号与日期变化")
 
-    def test_minor_bump(self):
-        new, ver, _ = b.update_payload(self._v01(), {"x": 2}, "minor", "2026-12-09")
+    def test_major_bump(self):
+        new, ver, _ = b.update_payload(self._v01(), {"x": 2}, "major", "2026-12-09")
         self.assertEqual(ver, "1.0"); self.assertIn("v1.0", new); self.assertNotIn("v0.1", new)
+
+    def test_bump_names_match_major_minor_semantics(self):
+        """版本是「主.次」：major 动主版本，minor（及旧名 patch）动次版本。"""
+        self.assertEqual(b.bump_version("0.9", "minor"), "0.10")
+        self.assertEqual(b.bump_version("0.9", "patch"), "0.10", "patch 是 minor 的旧名，行为不变")
+        self.assertEqual(b.bump_version("0.9", "major"), "1.0")
+        with self.assertRaisesRegex(ValueError, "major / minor"):
+            b.bump_version("0.1", "mini")
 
     def test_missing_marker_raises(self):
         with self.assertRaisesRegex(ValueError, "PAYLOAD 标记缺失"):

@@ -18,7 +18,7 @@
 
 依赖模板钩子：window.__report = { showView(id), drawerOpen(), openStation?(name) }
 """
-import argparse, asyncio, base64, json, pathlib, re, sys, threading, time
+import argparse, asyncio, base64, json, os, pathlib, re, sys, threading, time
 
 
 IOS_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -50,18 +50,33 @@ def _host_allowed(url: str) -> bool:
 
 
 # --------------------------------------------------------------------------- 浏览器会话
-def _edge_pids():
-    """当前所有 Edge/Chromium 进程 pid 集合（用于识别本次 launch 拉起了哪些进程）。"""
+def _edge_pids(only_children_of: int | None = None):
+    """本次由 playwright 拉起的 Edge/Chromium 进程 pid 集合。
+
+    按命令行里的 playwright 标记认，而不是「启动前后进程差集」——后者会把冷启那 1–2 秒里
+    系统上其它程序（小组件/Office WebView）新出的浏览器进程误当成本次拉起的，关闭时误杀。
+    only_children_of 给定时还要求进程的祖先链包含该 pid（避免误伤同时跑的另一个 playwright）。
+    """
     try:
         import psutil
     except Exception:
         return set()
     out = set()
-    for p in psutil.process_iter(["pid", "name"]):
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
         try:
             n = (p.info.get("name") or "").lower()
-            if n in ("msedge.exe", "chrome.exe", "msedgewebview2.exe"):
-                out.add(p.info["pid"])
+            if n not in ("msedge.exe", "chrome.exe"):
+                continue
+            cmd = p.info.get("cmdline") or []
+            if not any("playwright" in (a or "").lower() for a in cmd):
+                continue
+            if only_children_of is not None:
+                try:
+                    if not any(par.pid == only_children_of for par in p.parents()):
+                        continue
+                except Exception:
+                    pass
+            out.add(p.info["pid"])
         except Exception:
             pass
     return out
@@ -105,12 +120,10 @@ class BrowserSession:
         async def boot():
             from playwright.async_api import async_playwright
             t_boot = time.perf_counter()
-            before = _edge_pids()
             self._pwcm = async_playwright()
             self._pw = await self._pwcm.__aenter__()
             self._browser = await self._pw.chromium.launch(channel=self._channel, args=list(self.LAUNCH_ARGS))
-            after = _edge_pids()
-            self._owned_pids = sorted(after - before, reverse=True)
+            self._owned_pids = sorted(_edge_pids(os.getpid()), reverse=True)
             self.boot_s = round(time.perf_counter() - t_boot, 2)
 
         try:
@@ -149,10 +162,17 @@ class BrowserSession:
                 pass
 
     def _kill_owned(self):
-        for pid in getattr(self, "_owned_pids", ()):  # 先杀渲染进程再杀主进程，避免它重建子进程
+        procs = []
+        for pid in getattr(self, "_owned_pids", ()):
             try:
                 import psutil
                 p = psutil.Process(pid)
+                procs.append((len(p.children(recursive=True)), p))
+            except Exception:
+                pass
+        # 叶节点（渲染进程）先杀，再杀主进程，避免它重建子进程
+        for _, p in sorted(procs, key=lambda item: item[0]):
+            try:
                 p.kill()
             except Exception:
                 pass
@@ -201,18 +221,6 @@ def close_session():
         s.close()
 
 
-def _launch():
-    """兼容旧调用：返回 (playwright 启动器, browser)。仅在没有会话可用时使用。"""
-    from playwright.sync_api import sync_playwright
-    p = sync_playwright().start()
-    try:
-        browser = p.chromium.launch(channel="msedge")
-    except Exception as e:
-        p.stop()
-        raise RuntimeError(f"Edge 不可用: {e}")
-    return p, browser
-
-
 # --------------------------------------------------------------------------- 页面就绪 / 探针
 async def _limited(coro, timeout: float):
     """限时等待一个协程；超时后放弃并读掉底层 future 的结局（避免 asyncio 报 future exception 噪音）。"""
@@ -255,15 +263,27 @@ async def _ev(pg, expr, arg=None, timeout: float = 15.0):
         raise RuntimeError(f"页面探针超时（{timeout:.0f}s）：页面可能被后台节流或主线程卡死")
 
 
+async def _wait_until(pg, expr: str, timeout_ms: int, interval_ms: float = 30) -> bool:
+    """轮询到 expr 为真或超时，返回是否等到；页面关了/探针超时按「没等到」处理。
+
+    不用 wait_for_function：它的字符串条件是在页面的 rAF 回调里靠 eval 求值的，而产物 CSP 没有 'unsafe-eval'——
+    条件首拍不为真就会抛 EvalError（实测 20/20），首拍为真也偶尔漏出一条 pageerror。evaluate(函数字符串) 走 CDP
+    调用、不受这条限制（实测 220 次 0 条）。"""
+    deadline = time.perf_counter() + timeout_ms / 1000
+    try:
+        while True:
+            if await _ev(pg, "() => !!(" + expr + ")"):
+                return True
+            if time.perf_counter() >= deadline:
+                return False
+            await pg.wait_for_timeout(interval_ms)
+    except Exception:      # noqa: BLE001 - 与原来各调用点的 try/except 等价
+        return False
+
+
 async def _wait_ready(pg):
-    try:
-        await pg.wait_for_function("typeof window.__report === 'object'", timeout=5000)
-    except Exception:
-        pass
-    try:
-        await pg.wait_for_function("document.fonts ? document.fonts.status === 'loaded' : true", timeout=1500)
-    except Exception:
-        pass
+    await _wait_until(pg, "typeof window.__report === 'object'", 5000)
+    await _wait_until(pg, "document.fonts ? document.fonts.status === 'loaded' : true", 1500)
     await _raf(pg, 2)
     # 双 rAF 之后仍可能有一次"数据后到"的 DOM 变更（定时器/动画在首帧后清空表格之类）。
     # 旧版每个视图固定等 200 ms 就是为了兜住它；这里只等一次（7 个上下文并发，墙钟 +0.2 s）。
@@ -304,6 +324,19 @@ VIEW_PROBE = """async (vid) => {
   out.overflow = document.documentElement.scrollWidth - window.innerWidth;
   if (el.querySelector('#map') && !el.querySelector('.leaflet-container')) out.lacks.push('地图容器 #map 里没有 leaflet（HOOKS 静默失败？）');
   if (el.querySelector('.c') && !el.querySelector('.c canvas')) out.lacks.push('图表容器 .c 里没有 canvas（HOOKS 静默失败？）');
+  /* 图片可能还在解码/懒加载路上：懒加载的先触发加载，再等加载完成（或失败）才量尺寸，避免把尚未完成当成 0×0 */
+  const imgs = Array.from(el.querySelectorAll('img'));
+  imgs.forEach(im => { if (im.loading === 'lazy' && (!im.complete || !im.naturalWidth)) im.loading = 'eager'; });
+  await Promise.all(imgs.map(im => {
+    if (!im.getAttribute('src')) return Promise.resolve();
+    if (im.complete && im.naturalWidth > 0) return Promise.resolve();
+    return new Promise(res => {
+      const done = () => res();
+      im.addEventListener('load', done, {once: true});
+      im.addEventListener('error', done, {once: true});
+      setTimeout(done, 3000);
+    });
+  }));
   Array.from(el.querySelectorAll('canvas, .leaflet-container, video, img')).filter(e => e.offsetParent !== null && !e.hasAttribute('data-optional'))
     .forEach(e => out.media.push([e.tagName.toLowerCase() + (e.className ? '.' + String(e.className).split(' ')[0] : ''), e.clientWidth, e.clientHeight]));
   out.tables = Array.from(el.querySelectorAll('table')).map(t => t.querySelectorAll('tbody tr').length);
@@ -326,7 +359,7 @@ VIEW_PROBE = """async (vid) => {
     if (off.hidden) {
       await new Promise(res => {
         const t0 = performance.now();
-        const poll = () => { if (!off.hidden || performance.now() - t0 > 900) res(); else setTimeout(poll, 25); };
+        const poll = () => { if (!off.hidden || performance.now() - t0 > 3000) res(); else setTimeout(poll, 25); };
         poll();
       });
     }
@@ -421,6 +454,7 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
     ctx = None
     try:
         ctx, pg, errs, blocked = await _new_page(browser, url, kwargs)
+        n_err, n_blk = len(errs), len(blocked)   # 首屏之后的错误在整轮结束时补查
         cdp = None
         try:
             cdp = await ctx.new_cdp_session(pg)
@@ -456,11 +490,7 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
 
         for vid in views:
             await _ev(pg, f"__report.showView('{vid}')")
-            try:
-                await pg.wait_for_function(
-                    f"document.querySelector('.view.on') && document.querySelector('.view.on').id === 'view-{vid}'", timeout=3000)
-            except Exception:
-                pass
+            await _wait_until(pg, f"document.querySelector('.view.on') && document.querySelector('.view.on').id === 'view-{vid}'", 3000)
             await _raf(pg, 2)
             await _ev(pg, "window.scrollTo(0, 0)")
             info = await _ev(pg, VIEW_PROBE, vid, timeout=20)
@@ -498,10 +528,7 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                 tab = pg.locator(".tabbar .tab").nth(1)
                 target = await tab.get_attribute("data-view")
                 await tab.click()
-                try:
-                    await pg.wait_for_function(f"(document.querySelector('.view.on') || {{id: ''}}).id === 'view-{target}'", timeout=1500)
-                except Exception:
-                    pass
+                await _wait_until(pg, f"(document.querySelector('.view.on') || {{id: ''}}).id === 'view-{target}'", 1500)
                 now = await _ev(pg, "(document.querySelector('.view.on') || {id: ''}).id.replace('view-', '')")
                 if now != target:
                     fails.append(f"{tag} 真实点击底部 tab 未切换视图（期望 {target}，实得 {now!r}）")
@@ -514,35 +541,23 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                     await _ev(pg, f"__report.showView('{map_vid}')")
                     await _raf(pg, 1)
                 await _ev(pg, "__report.openStation()")
-                try:
-                    await pg.wait_for_function("__report.drawerOpen && __report.drawerOpen()", timeout=1500)
-                except Exception:
-                    pass
+                await _wait_until(pg, "__report.drawerOpen && __report.drawerOpen()", 1500)
                 drawer = await _ev(pg, DRAWER_PROBE)
                 if drawer["has"] and not drawer["open"]:
                     fails.append(f"{tag} 抽屉未打开")
                 back_btn = pg.locator("#drawer-x")
                 if await back_btn.count() and await back_btn.is_visible():
                     await back_btn.click()
-                    try:
-                        await pg.wait_for_function("__report.drawerOpen && !__report.drawerOpen()", timeout=1500)
-                    except Exception:
-                        pass
+                    await _wait_until(pg, "__report.drawerOpen && !__report.drawerOpen()", 1500)
                     drawer = await _ev(pg, DRAWER_PROBE)
                     if drawer["has"] and drawer["open"]:
                         fails.append(f"{tag} 抽屉返回按钮未关闭抽屉")
                     await _ev(pg, "__report.openStation()")
-                    try:
-                        await pg.wait_for_function("__report.drawerOpen && __report.drawerOpen()", timeout=1500)
-                    except Exception:
-                        pass
+                    await _wait_until(pg, "__report.drawerOpen && __report.drawerOpen()", 1500)
                 else:
                     warns.append(f"{tag} 未找到可见的 #drawer-x，跳过抽屉按钮关闭检查")
                 await pg.go_back()
-                try:
-                    await pg.wait_for_function("!__report.drawerOpen()", timeout=1500)
-                except Exception:
-                    pass
+                await _wait_until(pg, "!__report.drawerOpen()", 1500)
                 drawer = await _ev(pg, DRAWER_PROBE)
                 if drawer["has"] and drawer["open"]:
                     fails.append(f"{tag} 返回键未关闭抽屉")
@@ -550,10 +565,7 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
             if name == "desktop":
                 await pg.emulate_media(media="print")
                 await _ev(pg, "window.dispatchEvent(new Event('beforeprint'))")
-                try:
-                    await pg.wait_for_function("document.body.classList.contains('printing')", timeout=1000)
-                except Exception:
-                    pass
+                await _wait_until(pg, "document.body.classList.contains('printing')", 1000)
                 await _raf(pg, 2)
                 hidden_views = await _ev(pg, HIDDEN_VIEWS_PROBE)
                 if hidden_views:
@@ -588,6 +600,14 @@ async def _run_context(browser, name, kwargs, url, shots, written, fails, warns,
                                 pass
             await _ev(pg, f"__report.showView('{shell['initial']}')")
             await _raf(pg, 1)
+        # 视图遍历 / 抽屉 / 打印 / 深链都跑完之后，补查首屏之后才发生的错误与外部请求
+        # （定时器、事件回调、懒创建的外链资源、CSP 拦截）
+        await _raf(pg, 2)
+        late_errs = errs[n_err:]
+        late_ext = [u for u in blocked[n_blk:] if not _host_allowed(u)]
+        fails += [f"{tag} 首屏之后 {e}" for e in late_errs]
+        if late_ext:
+            fails.append(f"{tag} 首屏之后外部请求 {len(late_ext)} 个（零外链被破坏）: {late_ext[0][:80]}")
         await _ev(pg, "window.scrollTo(0, 0)")
         await _shot(pg, shots, f"{name}.png", written, cdp)
     except Exception as e:      # noqa: BLE001 - 单个上下文失败不影响其余
@@ -733,11 +753,6 @@ def app_name_in(path: pathlib.Path, ua: str):
             await ctx.close()
 
     return sess.run(_go())
-
-
-CHECK_CANVAS = """(id) => { const v = document.getElementById('view-' + id); if (!v) return [];
-  return Array.from(v.querySelectorAll('canvas, .leaflet-container, video, img')).filter(e => e.offsetParent !== null && !e.hasAttribute('data-optional'))
-    .map(e => [e.tagName.toLowerCase() + (e.className ? '.' + String(e.className).split(' ')[0] : ''), e.clientWidth, e.clientHeight]); }"""
 
 
 SHEET_ORDER = ["desktop-overview", "desktop-map", "desktop-chart", "desktop-data", "desktop-media", "desktop-calc", "print", "mobile-overview", "mobile-map", "mobile-chart", "mobile-data", "mobile-media", "mobile-calc", "wechat", "qq", "qzone", "dark", "nojs"]

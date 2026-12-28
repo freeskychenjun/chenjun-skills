@@ -58,8 +58,8 @@ python scripts/check_single_html.py dist/成果名_v0.1_20260101.html
 # 浏览器自动化验证（需 playwright + 系统 Edge；确定性离线，内网也能跑）
 python scripts/verify_single_html.py dist/成果名_v0.1_20260101.html --shots shots
 
-# 换数据不换代码
-python scripts/build_single_html.py --update 旧.html --payload 新.json --bump patch --out dist
+# 换数据不换代码（--bump minor 次版本 +1，默认；major 主版本 +1）
+python scripts/build_single_html.py --update 旧.html --payload 新.json --bump minor --out dist
 
 # 声明式规格：视图写进 views.json（九种块），业务代码 0 行
 python scripts/gen_views.py --spec views.json --payload data.json --out build/spec        # 生成 + 校验
@@ -67,7 +67,7 @@ python scripts/ship_report.py --spec views.json --payload data.json \
     --title "成果名" --version 0.1 --out dist                                      # 一条命令出成品
 ```
 
-依赖：Python 3.8+（标准库）；`verify` 需要 `pip install playwright` 和本机 Edge。
+依赖：Python 3.10+（标准库；`Path.write_text(..., newline=...)` 与类型注解需要 3.10）；`verify` 需要 `pip install playwright` 和本机 Edge。
 
 速度（本机 i7-12700 / 无头 Edge / 1.7 MB 产物）：完整验证把 7 个上下文改成**并发**，冷启约 **8 s**（Edge 启动 ~2.5 s + 首次解析 ECharts ~2.5 s 是固定成本），常驻服务热跑 **3.6–4.3 s**，`--fast`（桌面 + 手机）热跑 **3.1 s**。旧版串行 + 固定 sleep 是 31 s。
 

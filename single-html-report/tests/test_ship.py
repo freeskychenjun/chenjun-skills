@@ -88,6 +88,17 @@ class CliTest(unittest.TestCase):
             self.assertEqual(len(names), 2, names)
             self.assertTrue(any("_v9.10_" in n for n in names), names)
 
+    def test_update_mode_major_bump_goes_to_next_major(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, _ = run_cli(BASE + ["--out", d, "--no-verify"])
+            self.assertEqual(code, 0)
+            old = next(pathlib.Path(d).glob("*.html"))
+            code, out = run_cli(["--update", str(old), "--payload", str(EX / "data" / "payload.json"),
+                                 "--bump", "major", "--out", d, "--no-verify"])
+            self.assertEqual(code, 0, out)
+            names = [p.name for p in pathlib.Path(d).glob("*.html")]
+            self.assertTrue(any("_v10.0_" in n for n in names), names)
+
     def test_use_sends_absolute_paths_and_skip_is_exit_2(self):
         seen = []
 
@@ -130,11 +141,48 @@ class SpecModeTest(unittest.TestCase):
             self.assertEqual(data["spec"]["blocks"], 10)
             self.assertTrue(data["spec"]["generated"].endswith("_spec"), data["spec"])
 
+    def test_assembly_error_is_reported_not_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "views.json"
+            p.write_text(json.dumps({"views": [{"id": "a", "label": "A", "blocks": [{"type": "notes", "text": "x"}]}]}), "utf-8")
+            pl = pathlib.Path(d) / "payload.json"
+            pl.write_text("{}", "utf-8")
+            code, out = run_cli(["--spec", str(p), "--payload", str(pl), "--out", d + "/o", "--no-verify"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("组装失败：缺少标题", out)
+
+    def test_check_scope_hint_is_shown_for_non_skeleton_templates(self):
+        """自写模板撞上骨架外壳规则时，ship_report 把「check 只适用于骨架产物」说出来。"""
+        tpl = (EX / "template.html").read_text("utf-8").replace('<header class="hd" hidden>', '<header class="hd">')
+        with tempfile.TemporaryDirectory() as d:
+            t = pathlib.Path(d) / "t.html"
+            t.write_text(tpl, "utf-8")
+            code, out = run_cli(["--template", str(t), "--payload", str(EX / "data" / "payload.json"),
+                                 "--title", "自写模板", "--out", d + "/o", "--no-verify"])
+        self.assertEqual(code, 1)
+        self.assertIn("NO_HIDDEN_SHELL", out)
+        self.assertIn("只适用于", out)
+
+    def test_max_size_flags_are_passed_to_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, out = run_cli(SpecModeTest.SPEC + ["--out", d, "--no-verify", "--max-file-mb", "0.0001"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("SIZE_FILE", out)
+
     def test_spec_with_update_is_rejected(self):
         code, out = run_cli(self.SPEC + ["--out", "x", "--update", "some.html"])
         self.assertEqual(code, 1)
         self.assertIn("--spec", out)
         self.assertIn("--update", out)
+
+    def test_bad_payload_json_is_a_friendly_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            pl = pathlib.Path(d) / "payload.json"
+            pl.write_bytes(b"\xef\xbb\xbf" + b"{bad")
+            code, out = run_cli(["--template", str(EX / "template.html"), "--payload", str(pl), "--title", "T", "--out", d + "/o", "--no-verify"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("组装失败", out)
+        self.assertIn("payload.json", out)
 
     def test_broken_spec_fails_before_writing_html(self):
         with tempfile.TemporaryDirectory() as d:

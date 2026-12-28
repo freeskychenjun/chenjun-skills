@@ -81,7 +81,7 @@
       var hit = L.circleMarker(latlng, { radius: Math.max(22, t.r * 2.2), opacity: 0, fillOpacity: 0, interactive: true });
       var dot = L.circleMarker(latlng, { radius: t.r, color: '#fff', weight: 2, fillColor: t.c, fillOpacity: 1 });
       var show = function () { openDrawer(stationHtml(s)); map.setView(latlng, Math.max(map.getZoom(), 11)); };
-      hit.on('click', show); dot.on('click', show);
+      hit.on('click', show);   /* 只给热区挂 click：dot 与 hit 都挂会在同一次点击里触发两次开抽屉 */
       dot.bindTooltip(esc(s.name) + '（' + esc(s.type) + '站）');
       vectors.addLayer(hit); vectors.addLayer(dot);
     });
@@ -98,7 +98,7 @@
       riversByLen().slice(0, isMobile ? 4 : 6).map(function (f) { return '<i style="background:' + riverColor(f.properties.name) + '"></i>' + esc(f.properties.name); }).join(' ') + '<br><span class="note">底图 © 高德</span>';
     __report.openStation = function (n) { var s = P.stations.filter(function (x) { return x.name === n; })[0] || P.stations[0]; if (s) openDrawer(stationHtml(s)); };
   };
-  HOOKS.resize = function () { if (map) map.invalidateSize(false); charts.forEach(function (c) { c.resize(); }); };
+  HOOKS._resize = function () { if (map) map.invalidateSize(false); charts.forEach(function (c) { c.resize(); }); };
 
   /* ---------- 图表 ---------- */
   var charts = [];

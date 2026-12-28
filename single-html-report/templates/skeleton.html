@@ -288,13 +288,18 @@ input[type=number]{font:inherit;font-size:16px;min-height:44px;padding:10px 12px
       if (view) view.insertBefore(box, view.firstChild);
     }
   }
+  /* 窗口/打印尺寸变化时重排图表与地图：新约定 HOOKS._resize（视图 id 不能用它），仍兼容旧的 HOOKS.resize */
+  function runResize() {
+    var f = HOOKS._resize || HOOKS.resize;
+    if (f) { try { f(); } catch (e) { /* 忽略 */ } }
+  }
   /* 打印：真实打印时 beforeprint 那一刻 print media 仍为 false、非当前视图仍 display:none——
      直接跑钩子会在 0 宽容器里初始化（地图/图表打印出来是空白）。先加 printing 类强制显示全部视图、强制回流，再初始化。 */
   window.addEventListener('beforeprint', function () {
     document.body.classList.add('printing');
     void document.body.offsetHeight;   /* 强制回流：让全部视图先拿到宽度 */
     VIEW_IDS.forEach(function (vid) { if (HOOKS[vid]) { var fn = HOOKS[vid]; HOOKS[vid] = null; runHook(vid, fn); } ensureMediaFor(vid); });
-    if (HOOKS.resize) { try { HOOKS.resize(); } catch (e) { /* 忽略 */ } }
+    runResize();
   });
   window.addEventListener('afterprint', function () { document.body.classList.remove('printing'); activate(current); });
   function showView(id) {
@@ -310,7 +315,8 @@ input[type=number]{font:inherit;font-size:16px;min-height:44px;padding:10px 12px
     if (drawer.classList.contains('on')) { drawer.classList.remove('on'); drawer.setAttribute('aria-hidden', 'true'); return; }
     activate((location.hash || '#' + VIEW_IDS[0]).slice(1));
   });
-  window.addEventListener('resize', function () { if (HOOKS.resize) HOOKS.resize(); });
+  var rzT = 0;
+  window.addEventListener('resize', function () { clearTimeout(rzT); rzT = setTimeout(runResize, 100); });
 
   /* ---------- 抽屉 ---------- */
   var drawer = $('#drawer'), drawerBody = $('#drawer-body');

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """gen_views.py：views.json → views.html + business.js + template.html（P3）。
 
-这里不开浏览器（浏览器行为归 tests/test_verify.py 与 tests/test_spec_e2e.py）：
+这里不开浏览器（浏览器行为归 tests/test_verify.py）：
 只保证「规格错了在生成期就报、生成的 id 与 blocks.js 的约定一致、产物能进 build」。
 """
 import contextlib
@@ -60,7 +60,7 @@ class DomIdTest(unittest.TestCase):
         spec, payload = load("views.json"), load("payload.json")
         errs, _ = G.validate(spec, payload, SPEC_DIR)
         self.assertEqual(errs, [])
-        biz = G.business_js(G._clean(_with_dom(spec)), {})
+        biz = G.business_js(G._clean(_with_dom(spec)))
         self.assertIn("b = v.blocks[bi]", biz)
         self.assertIn("BLOCKS.render(b, document.getElementById(b.dom)", biz)
 
@@ -328,6 +328,43 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class BlocksRuntimeTest(unittest.TestCase):
+    """templates/blocks.js 的纯函数行为：在 node 里直接跑 BLOCKS.render（没装 node 就跳过）。"""
+    @classmethod
+    def setUpClass(cls):
+        cls.node = shutil.which("node")
+        if not cls.node:
+            raise unittest.SkipTest("没装 node")
+        cls.blocks_js = (ROOT / "templates" / "blocks.js").read_text("utf-8")
+
+    def render(self, block, payload):
+        """返回 BLOCKS.render 写进容器 innerHTML 的内容；外壳的 esc 按骨架里的实现照抄一份。"""
+        js = ("var captured = ''; var el = { set innerHTML(v) { captured = v; } };\n"
+              "function esc(s) { return String(s == null ? '' : s).replace(/[&<>\"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]; }); }\n"
+              "var P = " + json.dumps(payload, ensure_ascii=False) + ";\n" + self.blocks_js +
+              "\nBLOCKS.render(" + json.dumps(block, ensure_ascii=False) + ", el, P, {});\nconsole.log(captured);\n")
+        p = subprocess.run([self.node, "-e", js], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def test_kpi_without_digits_shows_the_value_as_is(self):
+        """不写 digits：整数不带小数位，小数不丢信息（最高水位 24.59 不能显示成 25）。"""
+        items = [{"label": "测站", "path": "n"}, {"label": "最高水位", "path": "z"}, {"label": "面积", "path": "a"}]
+        html = self.render({"type": "kpi", "items": items}, {"n": 5, "z": 24.59, "a": 1234.5})
+        for want in ['<div class="v">5</div>', '<div class="v">24.59</div>', '<div class="v">1234.5</div>']:
+            self.assertIn(want, html)
+
+    def test_kpi_explicit_digits_still_win(self):
+        items = [{"label": "最高水位", "path": "z", "digits": 0}, {"label": "面积", "path": "a", "digits": 1}]
+        html = self.render({"type": "kpi", "items": items}, {"z": 24.59, "a": 1234.5})
+        self.assertIn('<div class="v">25</div>', html)
+        self.assertIn('<div class="v">1234.5</div>', html)
+
+    def test_float_noise_does_not_show_up(self):
+        html = self.render({"type": "kpi", "items": [{"label": "x", "path": "x"}]}, {"x": 0.1 + 0.2})
+        self.assertIn('<div class="v">0.3</div>', html)
+
+
 class SkeletonTest(unittest.TestCase):
     SKEL = "<html>\n<!-- VIEWS:START -->\n旧视图\n<!-- VIEWS:END -->\n" \
            "/* BUSINESS:START */\n旧业务\n/* BUSINESS:END */\n" \
@@ -337,7 +374,7 @@ class SkeletonTest(unittest.TestCase):
         t = G.apply_skeleton(self.SKEL, "<section>新</section>", "var B=1;", "var C=2;",
                              footer="某中心 2026", subtitle="副标题")
         self.assertIn("<section>新</section>", t)
-        self.assertIn("var B=1;\nvar C=2;", t)
+        self.assertIn("/* BLOCKS:RUNTIME:START */\nvar B=1;\n/* BLOCKS:RUNTIME:END */\nvar C=2;", t)
         self.assertNotIn("旧视图", t)
         self.assertNotIn("旧业务", t)
         self.assertIn("某中心 2026", t)
@@ -401,6 +438,79 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, 2, out)
             self.assertIn("blocks[0](kpi)", out)
             self.assertIn("nope", out)
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    """2026-12-28 评审修复的回归：保留 id、mime 回写、白名单绕过、标量校验、BOM、裁库后 check。"""
+
+    def test_resize_view_id_is_reserved(self):
+        spec = minimal()
+        spec["views"][0]["id"] = "resize"
+        e = errors(spec)
+        self.assertTrue(any("保留名" in x for x in e), e)
+
+    def test_view_label_closing_script_is_rejected_case_insensitively(self):
+        spec = minimal()
+        spec["views"][0]["label"] = "A</ScRiPt><b>x"
+        e = errors(spec)
+        self.assertTrue(any("</script" in x for x in e), e)
+
+    def test_figure_mime_is_written_into_spec_block(self):
+        spec = minimal()
+        spec["media"] = [{"id": "m1", "path": str((SPEC_DIR / "assets" / "overview.png").resolve()), "mime": "image/png"}]
+        spec["views"][0]["blocks"] = [{"type": "figure", "media": "m1"}]
+        with tempfile.TemporaryDirectory() as d:
+            vp, pp = pathlib.Path(d) / "views.json", pathlib.Path(d) / "payload.json"
+            vp.write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+            pp.write_text(json.dumps({"n": 1}), "utf-8")
+            G.generate(vp, pp, pathlib.Path(d) / "out")
+            biz = (pathlib.Path(d) / "out" / "business.js").read_text("utf-8")
+        self.assertIn('"mime":"image/png"', biz)
+
+    def test_notes_attribute_bypass_variants_are_rejected(self):
+        for h in ('<p/onclick="x()">ok</p>', '<p title="a>b" onclick=x>ok</p>'):
+            spec = minimal()
+            spec["views"][0]["blocks"] = [{"type": "notes", "html": h}]
+            e = errors(spec)
+            self.assertTrue(any("事件属性" in x or "style" in x for x in e), (h, e))
+
+    def test_calc_input_path_must_be_scalar(self):
+        spec = minimal()
+        spec["views"][0]["blocks"] = [{"type": "calc", "inputs": [{"id": "q", "path": "obj"}], "outputs": [{"formula": "q * 2"}]}]
+        e = errors(spec, {"obj": {"x": 1}})
+        self.assertTrue(any("不是标量" in x for x in e), e)
+
+    def test_payload_with_bom_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            vp = pathlib.Path(d) / "views.json"
+            pp = pathlib.Path(d) / "payload.json"
+            vp.write_text(json.dumps(minimal(), ensure_ascii=False), "utf-8")
+            pp.write_bytes(b"\xef\xbb\xbf" + json.dumps({"n": 1}).encode("utf-8"))
+            r = G.generate(vp, pp, pathlib.Path(d) / "out", write=False)
+        self.assertTrue(r["ok"])
+
+    def test_spec_chart_only_and_map_only_pass_check(self):
+        import build_single_html as B
+        import check_single_html as C
+        meta = {"title": "T", "version": "0.1", "date": "2026-12-08", "author": "x"}
+        cases = [
+            ({"views": [{"id": "a", "label": "A", "blocks": [{"type": "chart", "x": "xs", "series": [{"path": "ys"}]}]}]},
+             {"xs": [1, 2], "ys": [3, 4]}),
+            ({"views": [{"id": "a", "label": "A", "blocks": [{"type": "map"}]}]}, {}),
+        ]
+        for spec, payload in cases:
+            with tempfile.TemporaryDirectory() as d:
+                vp, pp = pathlib.Path(d) / "views.json", pathlib.Path(d) / "payload.json"
+                vp.write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+                pp.write_text(json.dumps(payload), "utf-8")
+                out = pathlib.Path(d) / "out"
+                G.generate(vp, pp, out, footer="测试")
+                tpl = (out / "template.html").read_text("utf-8")
+                self.assertIn("/* BLOCKS:RUNTIME:START */", tpl)
+                html = B.build(tpl, payload, None, {}, meta, ROOT / "vendor")
+                issues = C.check(html)
+            self.assertNotIn("LIB_MISSING", {i.code for i in issues}, issues)
+            self.assertEqual([i for i in issues if i.level == "ERROR"], [], issues)
 
 
 if __name__ == "__main__":
